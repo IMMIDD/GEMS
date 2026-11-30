@@ -185,11 +185,12 @@ A type to represent individuals that act as agents inside the simulation.
 
     # IMMUNITY
     immunity_cache::NTuple{IMMUNITY_CACHE_SIZE, ImmunityState} =
-        ntuple(_ -> ImmunityState(), IMMUNITY_CACHE_SIZE)     # off 88,  12B, line 1
-    immunity_head::Int32 = 0                        # off 100, 4B,  line 1
+        ntuple(_ -> ImmunityState(), IMMUNITY_CACHE_SIZE)     # off 88,  16B, line 1
+    immunity_head::Int32 = 0                        # off 104, 4B,  line 1
+    #                                                 off 108, 4B free (alignment)
 
     # EXTENSIONS
-    extensions::Any = nothing                       # off 104, 8B,  line 1
+    extensions::Any = nothing                       # off 112, 8B,  line 1
 end
 
 # CONSTRUCTOR

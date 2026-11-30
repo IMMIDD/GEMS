@@ -41,6 +41,8 @@ With `resample_contacts = true`, non-infected contacts are traced as well. They 
 plausible set, not the contacts drawn during the run. A `contact_filter(setting, tick)` returning `false` skips a setting
 at that tick, e.g. to leave out a past closure.
 Infectees the re-draw missed replace re-drawn contacts of a shared setting where possible, keeping the count.
+Past quarantines, hospital stays and homebound days of the index are not known, so re-drawn
+contacts may include settings it could not visit at the time.
 
 The optional `max_contacts` caps how many contacts the index names; a random subset of that size is
 picked before the `success_rate` draws (default: no cap).
@@ -75,7 +77,7 @@ struct TraceInfectiousContacts{FU<:IStrategy} <: IMeasure
             throw(ArgumentError("success_rate parameter must be between 0 and 1"))
         end
 
-        return(new{typeof(follow_up)}(success_rate, follow_up, Int16(lookback), resample_contacts, settingtypes, ContactFilterFn(contact_filter), contact_filter !== _any_contact, max_contacts))
+        return(new{typeof(follow_up)}(Float64(success_rate), follow_up, Int16(lookback), resample_contacts, settingtypes, ContactFilterFn(contact_filter), contact_filter !== _any_contact, max_contacts))
     end
 end
 
@@ -186,8 +188,10 @@ function process_measure(sim::Simulation, ind::Individual, measure::TraceInfecti
         # never infected, or never infectious
         (isnothing(last) || last.infectiousness_onset < 0) && return nothing
         infectious_from = last.infectiousness_onset
-        end_tick = min(last.recovery, now - Int16(1))
+        end_tick = min(last.recovery - Int16(1), now - Int16(1))
     end
+    # the dead make no contacts from their death tick on
+    Int16(0) <= death(ind) && (end_tick = min(end_tick, death(ind) - Int16(1)))
     start_tick = max(infectious_from, now - lookback(measure))
     start_tick > end_tick && return nothing
 
