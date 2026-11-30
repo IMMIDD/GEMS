@@ -31,7 +31,8 @@ infected (the index's 'siblings'), triggering 'my\\_other\\_str' for each of the
 With `resample_contacts = true`, non-infected contacts from the same window are traced as well. They are re-drawn in the index's settings of the given `settingtypes`
 (default: every setting type the simulation has, except `GlobalSetting` and `Municipality`, `Household` first), from today's members and scales, so they are a
 plausible set, not the contacts drawn during the run. A `contact_filter(setting, tick)` returning `false` skips a setting
-at that tick, e.g. to leave out a past closure.
+at that tick, e.g. to leave out a past closure. Past quarantines, hospital stays and homebound days of the index are not
+known, so re-drawn contacts may include settings it could not visit at the time.
 
 The optional `max_contacts` caps how many contacts the index names; a random subset of that size is
 picked before the `success_rate` draws (default: no cap).
@@ -65,7 +66,7 @@ struct TraceSourceContacts{FU<:IStrategy} <: IMeasure
             throw(ArgumentError("success_rate parameter must be between 0 and 1"))
         end
 
-        return(new{typeof(follow_up)}(success_rate, follow_up, Int16(lookback), resample_contacts, settingtypes, ContactFilterFn(contact_filter), max_contacts))
+        return(new{typeof(follow_up)}(Float64(success_rate), follow_up, Int16(lookback), resample_contacts, settingtypes, ContactFilterFn(contact_filter), max_contacts))
     end
 end
 
@@ -178,6 +179,8 @@ function process_measure(sim::Simulation, ind::Individual, measure::TraceSourceC
     # the window ends where forward tracing of the index starts
     start_tick = max(Int16(0), now - lookback(measure))
     end_tick = min(infectious_at - Int16(1), now - Int16(1))
+    # the dead make no contacts from their death tick on
+    Int16(0) <= death(ind) && (end_tick = min(end_tick, death(ind) - Int16(1)))
 
     # get the living infecters of the index's infections from logger; seeds have none
     contact_ids = Int32[]
