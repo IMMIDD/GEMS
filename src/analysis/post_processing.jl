@@ -204,6 +204,9 @@ _post_processing_rng(sim::Simulation, step::String) = Xoshiro(hash((seed(sim), s
 ### CACHING
 ###
 
+# guards every PostProcessor's cache, as result steps may run concurrently
+const _POST_PROCESSOR_CACHE_LOCK = ReentrantLock()
+
 """
     store_cache(postProcessor::PostProcessor, name::String, data::Any)
 
@@ -212,7 +215,9 @@ is set (in constants.jl). Can be retrieved via the specified name.
 """
 function store_cache(postProcessor::PostProcessor, name::String, data::Any)
     if POST_PROCESSOR_CACHING
-        postProcessor.cache[name] = data
+        lock(_POST_PROCESSOR_CACHE_LOCK) do
+            postProcessor.cache[name] = data
+        end
     end
 end
 
@@ -223,7 +228,9 @@ Returns `true` if the PostProcessor's internal cache has a data object
 stored with the specified name.
 """
 function in_cache(postProcessor::PostProcessor, name::String)::Bool
-    return(haskey(postProcessor.cache, name))
+    return lock(_POST_PROCESSOR_CACHE_LOCK) do
+        haskey(postProcessor.cache, name)
+    end
 end
 
 """
@@ -233,7 +240,9 @@ Returns a data object stored in the PostProcessor's internal
 cache with the specified name.
 """
 function load_cache(postProcessor::PostProcessor, name::String)
-    return(postProcessor.cache[name])
+    return lock(_POST_PROCESSOR_CACHE_LOCK) do
+        postProcessor.cache[name]
+    end
 end
 
 
