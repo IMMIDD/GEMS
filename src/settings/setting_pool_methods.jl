@@ -286,8 +286,8 @@ function _build_pool!(cntnr::SettingsContainer, ::Type{L}, slack::Float64) where
     end
     # closures made before the build count too
     foreach(l -> is_open(l) || _count_closed_above!(pool, l, 1), leaves)
-    for lv in pool.container_levels, c in lv.containers
-        is_open(c) || _count_closed_above!(pool, c, 1)
+    for lv in pool.container_levels
+        _count_closed_containers!(pool, lv.containers)
     end
     # counted once here; the edits keep it exact
     pool.repeats = _count_repeats(pool)
@@ -349,6 +349,14 @@ function _reset_frames!(pool::HierarchicalSettingPool, cs::Vector{C}) where {C<:
         c.pool_offset, c.pool_length, c.pool_runs = Int32(0), Int32(0), nothing
         hasfield(typeof(c), :scale_bound) && (c.scale_bound = 1.0f0)
         hasfield(typeof(c), :closed_below) && (c.closed_below = Int32(0))
+    end
+    return nothing
+end
+
+# Counts each closed container of `cs` in the containers above it; a barrier like `_reset_frames!`.
+function _count_closed_containers!(pool::HierarchicalSettingPool, cs::Vector{C}) where {C<:ContainerSetting}
+    for c in cs
+        is_open(c) || _count_closed_above!(pool, c, 1)
     end
     return nothing
 end
