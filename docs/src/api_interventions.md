@@ -64,6 +64,7 @@ ChangeContactMethod
 CloseSetting
 CustomIMeasure
 CustomSMeasure
+FindAllSettings
 FindMembers
 FindSetting
 FindSettingMembers
@@ -81,6 +82,7 @@ TraceSourceContacts
 ### Functions
 
 ```@docs
+apply_followup!
 apply_pool_test
 apply_test
 contact_filter(::TraceInfectiousContacts)
