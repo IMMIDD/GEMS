@@ -180,10 +180,16 @@ function _check_contiguous_ids(cntnr::SettingsContainer)
         (T <: ContainerSetting || is_pooled_leaf(T)) || continue
         stngs = get(cntnr.settings, T, ())
         isempty(stngs) && continue
-        for (i, s) in enumerate(stngs)
-            id(s) == i || error("$T ids must be 1..$(length(stngs)) to build a setting pool; " *
-                                "entry $i has id $(id(s)). Run `new_setting_ids!` first.")
-        end
+        _check_ids_are_positions(stngs, T)
+    end
+    return nothing
+end
+
+# Errors unless each type-`T` setting's id is its position in `stngs`, a concretely typed vector.
+function _check_ids_are_positions(stngs::Vector, ::Type{T}) where {T}
+    for (i, s) in enumerate(stngs)
+        id(s) == i || error("$T ids must be 1..$(length(stngs)) to build a setting pool; " *
+                            "entry $i has id $(id(s)). Run `new_setting_ids!` first.")
     end
     return nothing
 end
