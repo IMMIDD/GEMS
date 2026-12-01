@@ -405,47 +405,6 @@ function delete_dangling_ids!(cntnr::SettingsContainer)
     end
 end
 
-
-"""
-    update_setting_column!(setting_vec::Vector, col_data::AbstractVector, renaming_dict, id_data::AbstractVector, ::Type{T}, ::Val{F}) where {T, F}
-
-Internal function barrier to bulk-update setting columns without dynamic dispatch. Passing the concrete type `Type{T}` and field name `Val{F}` ensures the type assertion and `setfield!` operations remain fully type-stable when iterating over the abstract `Vector{Setting}`.
-"""
-function update_setting_column!(
-    setting_vec::Vector,
-    col_data::AbstractVector,
-    renaming_dict,
-    id_data::AbstractVector,
-    ::Type{T},
-    ::Val{F}
-) where {T, F}
-    has_renaming = renaming_dict !== nothing
-    
-    # rows name distinct settings, so they are set in parallel
-    Threads.@threads for i in 1:length(id_data)
-        row_id = id_data[i]
-        val = col_data[i]
-        
-        try
-            # Check if ids were reassigned and alter them accordingly
-            if has_renaming
-                # Check if the id is in the dictionary otherwise it might be missing
-                # in the population file and the row will be ignored
-                if haskey(renaming_dict, row_id)
-                    obj = setting_vec[renaming_dict[row_id]]::T 
-                    setfield!(obj, F, convert(fieldtype(T, F), val))
-                end
-            else
-                # Add the value to the setting if the id was not altered
-                obj = setting_vec[row_id]::T
-                setfield!(obj, F, convert(fieldtype(T, F), val))
-            end
-        catch e
-            @warn("Could not set field $F in $T with id $row_id to value $val due to error $e")
-        end
-    end
-end
-
 """
     settings_from_jld2!(jld2file::String, cntnr::SettingsContainer, d::Dict= Dict())
 
@@ -557,6 +516,46 @@ function _add_jld2_settings!(settings::Dict, cntnr::SettingsContainer, d::Dict)
 
     # Delete all ids that are out of bounds and set them to the default setting id
     delete_dangling_ids!(cntnr)
+end
+
+"""
+    update_setting_column!(setting_vec::Vector, col_data::AbstractVector, renaming_dict, id_data::AbstractVector, ::Type{T}, ::Val{F}) where {T, F}
+
+Internal function barrier to bulk-update setting columns without dynamic dispatch. Passing the concrete type `Type{T}` and field name `Val{F}` ensures the type assertion and `setfield!` operations remain fully type-stable when iterating over the abstract `Vector{Setting}`.
+"""
+function update_setting_column!(
+    setting_vec::Vector,
+    col_data::AbstractVector,
+    renaming_dict,
+    id_data::AbstractVector,
+    ::Type{T},
+    ::Val{F}
+) where {T, F}
+    has_renaming = renaming_dict !== nothing
+    
+    # rows name distinct settings, so they are set in parallel
+    Threads.@threads for i in 1:length(id_data)
+        row_id = id_data[i]
+        val = col_data[i]
+        
+        try
+            # Check if ids were reassigned and alter them accordingly
+            if has_renaming
+                # Check if the id is in the dictionary otherwise it might be missing
+                # in the population file and the row will be ignored
+                if haskey(renaming_dict, row_id)
+                    obj = setting_vec[renaming_dict[row_id]]::T 
+                    setfield!(obj, F, convert(fieldtype(T, F), val))
+                end
+            else
+                # Add the value to the setting if the id was not altered
+                obj = setting_vec[row_id]::T
+                setfield!(obj, F, convert(fieldtype(T, F), val))
+            end
+        catch e
+            @warn("Could not set field $F in $T with id $row_id to value $val due to error $e")
+        end
+    end
 end
 
 # A barrier over `T`: builds one `T` per row of `cols` in parallel and appends them to `setting_vec` in row order.
