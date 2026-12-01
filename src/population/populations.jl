@@ -54,12 +54,9 @@ mutable struct Population
     some of a population, filter both `dataframe(pop)` and `memberships(pop)` to the kept ids and pass them to `Population(df; memberships)`.
     """
     function Population(individuals::Vector{Individual})
-        foreach(_check_unplanned, individuals)
         # Create the Population object
         pop = new(individuals, Dict("populationfile" => "Not available."), -1, -1, -1, Int32[], ActivityPlanStore())
-        maxage(pop)
-        pop.minid = isempty(individuals) ? -1 : minimum(x -> x.id, individuals)
-        pop.maxid = isempty(individuals) ? -1 : maximum(x -> x.id, individuals)
+        _set_id_range_and_maxage!(pop)
         make_id_map!(pop)
         return pop
     end
@@ -141,10 +138,6 @@ mutable struct Population
         end
 
         pop.params["populationfile"] = path
-        pop.minid = isempty(individuals(pop)) ? -1 : minimum(x -> x.id, individuals(pop))
-        pop.maxid = isempty(individuals(pop)) ? -1 : maximum(x -> x.id, individuals(pop))
-
-        make_id_map!(pop)
         return pop
     end
 
@@ -303,8 +296,6 @@ mutable struct Population
         pop.params["avg_household_size"] = avg_household_size
         pop.params["avg_office_size"] = avg_office_size
         pop.params["avg_school_size"] = avg_school_size
-
-        make_id_map!(pop)
         return pop
     end
 end
@@ -385,6 +376,38 @@ function _build_individuals_from_ext_df(base_data, pop_ids, ext_df, n)
         @inbounds inds[i] = Individual(; base_kw..., extensions = AutoExtension(nt))
     end
     return(inds)
+end
+
+# Sets `maxage`, `minid` and `maxid` in one threaded pass; throws `_check_unplanned`'s error for the first planned individual.
+function _set_id_range_and_maxage!(pop::Population)
+    inds = individuals(pop)
+    isempty(inds) && return pop
+    chunks = _thread_chunks(eachindex(inds))
+    per_chunk = Vector{@NamedTuple{planned::Int, maxage::Int8, minid::Int32, maxid::Int32}}(undef, length(chunks))
+    Threads.@threads for c in eachindex(chunks)
+        per_chunk[c] = _chunk_id_range_and_maxage(inds, chunks[c])
+    end
+    # thrown here, so the error is not wrapped in a TaskFailedException
+    for s in per_chunk
+        s.planned == 0 || _check_unplanned(inds[s.planned])
+    end
+    pop.maxage = maximum(s -> s.maxage, per_chunk)
+    pop.minid = minimum(s -> s.minid, per_chunk)
+    pop.maxid = maximum(s -> s.maxid, per_chunk)
+    return pop
+end
+
+# The first planned individual's index in `r` (0 for none), and the largest age and id range of the others before it.
+function _chunk_id_range_and_maxage(inds::Vector{Individual}, r::UnitRange{Int})
+    maxage, minid, maxid = Int8(-1), typemax(Int32), typemin(Int32)
+    for i in r
+        ind = inds[i]
+        plan_length(ind) == 0 || return (; planned = i, maxage, minid, maxid)
+        maxage = max(maxage, age(ind))
+        minid = min(minid, id(ind))
+        maxid = max(maxid, id(ind))
+    end
+    return (; planned = 0, maxage, minid, maxid)
 end
 
 ###
