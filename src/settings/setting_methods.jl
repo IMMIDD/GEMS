@@ -280,27 +280,20 @@ end
 Precomputes and statically assigns the AGS field for all ContainerSettings
 """
 function precompute_ags!(sim::Simulation)
-    function _calc_ags(stng::Setting)::AGS
-        if stng isa IndividualSetting
-            return stng.ags
-        end
-        if length(stng.contains) > 0
-            child = settings(sim, contains_type(typeof(stng)))[first(stng.contains)]
-            stng.ags = _calc_ags(child)
-            return stng.ags
-        else
-            stng.ags = AGS()
-            return stng.ags
-        end
+    cntnr = settingscontainer(sim)
+    # children first, so each container copies a finished AGS
+    types = sort!([st for st in settingtypes(cntnr) if st <: ContainerSetting], by = _container_depth)
+    for st in types
+        _precompute_ags!(get(cntnr, st), get(cntnr, contains_type(st)))
     end
+end
 
-    for st in settingtypes(settingscontainer(sim))
-        if st <: ContainerSetting
-            for s in get(settingscontainer(sim), st)
-                _calc_ags(s)
-            end
-        end
+# Sets each container's AGS to its first child's, or to the empty AGS without children; a function barrier.
+function _precompute_ags!(containers::Vector{C}, children::Vector) where {C<:ContainerSetting}
+    Threads.@threads for c in containers
+        c.ags = isempty(c.contains) ? AGS() : children[first(c.contains)].ags
     end
+    return nothing
 end
 
 
