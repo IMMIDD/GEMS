@@ -89,9 +89,40 @@ function _household_sar_counts(pathogens::Vector{Int8}, pathogen_ids::AbstractVe
 
     # (pathogen, household size) => (episodes, contacts, secondary, secondary_home)
     counts = Dict{Tuple{Int8, Int16}, NTuple{4, Int}}()
+    # households are independent, so chunks of them count at once; summing their counts keeps the result exact
+    chunks = _thread_chunks(eachindex(hh_sizes))
+    chunk_counts = [empty(counts) for _ in chunks]
+    cases = (; pathogen_ids, ids, infection_ids, ticks, removed, setting_types, setting_ids)
+    deaths = (households = dh, ids = did, ticks = dt)
+    rules = (; window, coprimary_days, last_tick, index_ticks, exclude_prior)
+    Threads.@threads for c in eachindex(chunks)
+        _count_household_episodes!(chunk_counts[c], chunks[c], order, offsets, hh_sizes, cases, deaths, rules)
+    end
+    foreach(cc -> mergewith!((a, b) -> a .+ b, counts, cc), chunk_counts)
+
+    # every pathogen and household size gets a row, so runs return the same rows
+    sizes = sort!(unique(s for s in hh_sizes if s > 1))
+    df = DataFrame(pathogen_id = repeat(pathogens, inner = length(sizes)), hh_size = repeat(sizes, outer = length(pathogens)))
+    c = [get(counts, (p, s), (0, 0, 0, 0)) for (p, s) in zip(df.pathogen_id, df.hh_size)]
+    df.episodes = getindex.(c, 1)
+    df.contacts = getindex.(c, 2)
+    df.secondary = getindex.(c, 3)
+    df.secondary_home = getindex.(c, 4)
+    df.sar = df.secondary ./ df.contacts
+    df.sar_home = df.secondary_home ./ df.contacts
+    return df
+end
+
+# Adds the episodes of households `hs` to `counts`: one chunk of `_household_sar_counts`, with buffers of its own.
+function _count_household_episodes!(counts::Dict{Tuple{Int8, Int16}, NTuple{4, Int}}, hs::UnitRange{Int},
+        order::Vector{Int32}, offsets::Vector{Int32}, hh_sizes::Vector{Int16}, cases::NamedTuple, deaths::NamedTuple,
+        rules::NamedTuple)
+    (; pathogen_ids, ids, infection_ids, ticks, removed, setting_types, setting_ids) = cases
+    dh, did, dt = deaths.households, deaths.ids, deaths.ticks
+    (; window, coprimary_days, last_tick, index_ticks, exclude_prior) = rules
     prior, excluded, seen = Int32[], Int32[], Int32[]
 
-    for h in eachindex(hh_sizes)
+    for h in hs
         lo, hi = offsets[h] + 1, offsets[h + 1]
         lo > hi && continue
         _sort_household_cases!(order, lo, hi, pathogen_ids, ticks, infection_ids)
@@ -166,34 +197,29 @@ function _household_sar_counts(pathogens::Vector{Int8}, pathogen_ids::AbstractVe
             i = j + 1
         end
     end
-
-    # every pathogen and household size gets a row, so runs return the same rows
-    sizes = sort!(unique(s for s in hh_sizes if s > 1))
-    df = DataFrame(pathogen_id = repeat(pathogens, inner = length(sizes)), hh_size = repeat(sizes, outer = length(pathogens)))
-    c = [get(counts, (p, s), (0, 0, 0, 0)) for (p, s) in zip(df.pathogen_id, df.hh_size)]
-    df.episodes = getindex.(c, 1)
-    df.contacts = getindex.(c, 2)
-    df.secondary = getindex.(c, 3)
-    df.secondary_home = getindex.(c, 4)
-    df.sar = df.secondary ./ df.contacts
-    df.sar_home = df.secondary_home ./ df.contacts
-    return df
+    return counts
 end
 
 # Rows grouped by household, keeping row order: household h's rows are `order[offsets[h] + 1 : offsets[h + 1]]`.
-# A counting sort, O(rows + households).
+# A counting sort, O(rows * threads + households): every thread reads all rows.
 function _rows_by_household(households::AbstractVector, n_households::Int)
     offsets = zeros(Int32, n_households + 2)
-    for h in households
-        (ismissing(h) || h < 1) && continue
-        offsets[h + 2] += 1
+    # each task scans every row but counts and places only its own households, so rows keep their order
+    ranges = collect(Iterators.partition(1:n_households, cld(max(n_households, 1), Threads.nthreads())))
+    Threads.@threads for hs in ranges
+        for h in households
+            (ismissing(h) || !(h in hs)) && continue
+            offsets[h + 2] += 1
+        end
     end
     cumsum!(offsets, offsets)
     order = Vector{Int32}(undef, offsets[end])
-    for (r, h) in enumerate(households)
-        (ismissing(h) || h < 1) && continue
-        offsets[h + 1] += 1
-        order[offsets[h + 1]] = r
+    Threads.@threads for hs in ranges
+        for (r, h) in enumerate(households)
+            (ismissing(h) || !(h in hs)) && continue
+            offsets[h + 1] += 1
+            order[offsets[h + 1]] = r
+        end
     end
     return order, offsets
 end
