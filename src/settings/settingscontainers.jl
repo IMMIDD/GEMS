@@ -421,7 +421,8 @@ function update_setting_column!(
 ) where {T, F}
     has_renaming = renaming_dict !== nothing
     
-    for i in 1:length(id_data)
+    # rows name distinct settings, so they are set in parallel
+    Threads.@threads for i in 1:length(id_data)
         row_id = id_data[i]
         val = col_data[i]
         
@@ -534,9 +535,8 @@ function _add_jld2_settings!(settings::Dict, cntnr::SettingsContainer, d::Dict)
 
             # Add the container settings from the dataframe, without its state columns
             state_cols = intersect(names(df), string.(collect(_SETTINGS_FILE_STATE_FIELDS)))
-            for nt in Tables.namedtupleiterator(select(df, Not(state_cols); copycols = false))
-                push!(setting_vec, settingtype(; contact_sampling_method = default_sampling, nt...))
-            end
+            _add_container_settings!(setting_vec, Tables.columntable(select(df, Not(state_cols); copycols = false)),
+                settingtype, default_sampling)
 
             # Sort the vector of settings by ID
             sort!(setting_vec, by = x -> x.id)
@@ -557,4 +557,18 @@ function _add_jld2_settings!(settings::Dict, cntnr::SettingsContainer, d::Dict)
 
     # Delete all ids that are out of bounds and set them to the default setting id
     delete_dangling_ids!(cntnr)
+end
+
+# A barrier over `T`: builds one `T` per row of `cols` in parallel and appends them to `setting_vec` in row order.
+function _add_container_settings!(setting_vec::Vector, cols::NamedTuple, ::Type{T}, contact_sampling_method) where {T}
+    n0 = length(setting_vec)
+    resize!(setting_vec, n0 + length(first(cols)))
+    try
+        Threads.@threads for i in eachindex(first(cols))
+            setting_vec[n0 + i] = T(; contact_sampling_method = contact_sampling_method, map(c -> c[i], cols)...)
+        end
+    catch e
+        throw(_thread_exception(e))
+    end
+    return setting_vec
 end
