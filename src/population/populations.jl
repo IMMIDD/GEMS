@@ -40,10 +40,11 @@ mutable struct Population
     """
     function make_id_map!(pop::Population)
         map_size = isempty(pop.individuals) ? 0 : pop.maxid - pop.minid + 1
-        pop.id_map = zeros(Int32, map_size)
+        id_map, inds, minid = zeros(Int32, map_size), pop.individuals, pop.minid
+        pop.id_map = id_map
 
-        for (i, ind) in enumerate(pop.individuals)
-            pop.id_map[ind.id - pop.minid + 1] = i 
+        Threads.@threads for i in eachindex(inds)
+            @inbounds id_map[inds[i].id - minid + 1] = i
         end
     end
     
