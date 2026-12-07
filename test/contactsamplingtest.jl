@@ -482,7 +482,8 @@ end
             @test inds[3].id ∉ keys(trace(inds[1], sim, [SchoolClass]; to = 200))
         end
 
-        # a contact of scale 0.5 is drawn half as often as one of scale 1, counted per draw as the result lists each once
+        # a contact of scale 0.5 is present half as often as one of scale 1, and then shares the host's draws with
+        # more who are present; counted per draw as the result lists each once
         sim, cntnr, plans, pop, inds, cs, yr = scaled_school(ContactparameterSampling(5.0))
         s = cs[1]
         members = GEMS._members_alive_at(s, Int16(0), sim)
@@ -494,7 +495,8 @@ end
             GEMS._draw_past_contacts_at!(contacts, draws, contact_sampling_method(s), s, 1, members, Int16(1), s_host, GEMS._scale_bound(s), rng, plans, cntnr)
             foreach(c -> counts[id(c)] += 1, contacts)
         end
-        @test isapprox(counts[2] / counts[4], 0.5; atol = 0.03)
+        # with 3 never present, 4 and 6 always, 2 and 5 half the time, host 1 meets j at s_j * E[1/(1 + others present)]
+        @test isapprox(counts[2] / counts[4], (0.5 * (1/3 + 1/4) / 2) / ((1/2 + 2/3 + 1/4) / 4); atol = 0.03)
         # a host of half the scale draws half as many, on average
         half = sum(1:40_000) do _
             length(GEMS._draw_past_contacts_at!(contacts, draws, contact_sampling_method(s), s, 1, members, Int16(1), s_host / 2, GEMS._scale_bound(s), rng, plans, cntnr))

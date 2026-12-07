@@ -207,6 +207,8 @@ end
 ### - keeps each with the contact's scale over `scale_bound` (`_keep_contact`)
 ### A method with `contact_rate` draws that count at once, or thins one drawn before the setting was
 ### loaded at bounds on each factor. Any other is called `s_host * scale_bound` times, each thinned.
+### A method with `contact_rate` and uniform draws instead picks each contact among the members present,
+### each present with its scale up to 1, so absent members leave their contacts to the others (`_sample_present!`).
 ###
 
 """
@@ -252,6 +254,9 @@ function sample_scaled_contacts!(contacts::Vector{Individual}, draws::Vector{Ind
         # a Poisson count, or the contacts drawn before the visit thinned to it
         rate = _visit_rate(contact_rate(csm, setting, idx, members, tick), s_host, scale_bound, thin)
         k = _drawn_ahead(drawn) ? _thinned_count(drawn.n, rate / drawn.rate_bound, rng) : gems_rand(rng, Poisson(rate))
+        # with uniform draws, each contact is picked among those present, see `_sample_present!`
+        _proposes_uniformly(csm) && 
+            return _sample_present!(contacts, draws, csm, setting, idx, members, tick, k, rng, plans, cntnr, scale_bound, _keep_contact)
         sample_k_contacts!(contacts, csm, setting, idx, members, tick, k, rng)
         # each kept by its contact's scale
         return _thin_by_scale!(contacts, scale_bound, plans, setting, cntnr, rng)
@@ -360,6 +365,52 @@ function _sample_repeated_scaled!(contacts::Vector{Individual}, draws::Vector{In
     return contacts
 end
 
+# `k` contacts for a method with uniform draws, each a uniform member among those present (`_draw_present!`).
+# Its presence is already drawn, so `keep` keeps it against the bound times its presence.
+function _sample_present!(contacts::Vector{Individual}, draws::Vector{Individual}, csm::ContactSamplingMethod,
+        setting::Setting, idx::Int, members::AbstractVector{Individual}, tick::Int16, k::Int, rng::Xoshiro,
+        plans::ActivityPlanStore, cntnr::SettingsContainer, scale_bound::Float32, keep::K) where {K}
+    for _ in 1:k
+        p = _draw_present!(contacts, draws, csm, setting, idx, members, tick, rng, plans, cntnr)
+        p > 0 || continue
+        keep(contacts[end], scale_bound * p, plans, setting, cntnr, rng) || pop!(contacts)
+    end
+    return contacts
+end
+
+# Appends a uniform member among those present to `contacts` and returns its presence, or 0 if nobody is
+# present. Draws until one is present; after as many draws as there are others, counts the present out.
+function _draw_present!(contacts::Vector{Individual}, draws::Vector{Individual}, csm::ContactSamplingMethod,
+        setting::Setting, idx::Int, members::AbstractVector{Individual}, tick::Int16, rng::Xoshiro,
+        plans::ActivityPlanStore, cntnr::SettingsContainer)::Float32
+    key = UInt64(0)
+    for _ in 2:length(members)
+        c = only(sample_k_contacts!(empty!(draws), csm, setting, idx, members, tick, 1, rng))
+        p = _presence(plans, c, setting, cntnr)
+        present, key = _is_present(p, id(c), key, rng)
+        if present
+            push!(contacts, c)
+            return p
+        end
+    end
+    # reservoir sampling, with the same coins
+    pick = 0
+    pick_presence = 0.0f0
+    n_present = 0
+    for (j, c) in enumerate(members)
+        j == idx && continue
+        p = _presence(plans, c, setting, cntnr)
+        present, key = _is_present(p, id(c), key, rng)
+        present || continue
+        n_present += 1
+        if n_present == 1 || gems_rand(rng, 1:n_present) == 1
+            pick, pick_presence = j, p
+        end
+    end
+    pick == 0 || push!(contacts, members[pick])
+    return pick_presence
+end
+
 # Samples as `sample_contacts!` does, then keeps each contact with probability `p`
 function _sample_thinned!(indivs::Vector{Individual}, csm::ContactSamplingMethod, setting::Setting, individual_index::Int,
         members::AbstractVector{Individual}, tick::Int16, replace::Bool, rng::Xoshiro, p::Float32)
@@ -403,6 +454,21 @@ end
     return kept && can_be_contacted(c, setting)
 end
 
+# The chance that `c` is present: its scale with closures ignored, up to 1
+@inline _presence(plans::ActivityPlanStore, c::Individual, setting::Setting, cntnr::SettingsContainer) =
+    min(_membership_scale(plans, c, setting, cntnr; ignore_closures = true), 1.0f0)
+
+# Whether a member of presence `p` is present in the draw of `key`, and that key. A draw can reach the same
+# member twice and must give the same answer both times: a fresh coin would give an absent member another
+# chance and make picks proportional to scale. So the coin comes from the key and the member's id, which
+# needs no record of who was asked. The key is drawn at the first coin needed (odd, as 0 means none yet),
+# so presences of 0 and 1 cost no random number.
+@inline function _is_present(p::Float32, id::Int32, key::UInt64, rng::Xoshiro)
+    (p >= 1 || p <= 0) && return p >= 1, key
+    key == 0 && (key = gems_rand(rng, UInt64) | 1)
+    return Float32(_mix(key, id) >> 40) * 2.0f0^-24 < p, key
+end
+
 
 ###
 ### INTERNALS
@@ -421,6 +487,10 @@ _contact_scratch() = get!(() -> Individual[], task_local_storage(), :gems_contac
 
 # Whether `csm` defines `contact_rate`, which a finite `contact_rate_bound` says
 @inline _has_contact_rate(csm::ContactSamplingMethod) = isfinite(contact_rate_bound(csm))
+
+# Whether every draw of `csm`'s `sample_k_contacts!` is uniform over all other members, which drawing among
+# those present needs (`_sample_present!`)
+@inline _proposes_uniformly(::ContactSamplingMethod) = false
 
 
 ###
@@ -523,7 +593,10 @@ function _draw_past_contacts_at!(contacts::Vector{Individual}, draws::Vector{Ind
 
     if _has_contact_rate(csm)
         rate = _visit_rate(contact_rate(csm, s, pos, members, t), s_host, scale_bound, 1.0f0)
-        sample_k_contacts!(contacts, csm, s, pos, members, t, gems_rand(rng, Poisson(rate)), rng)
+        k = gems_rand(rng, Poisson(rate))
+        _proposes_uniformly(csm) &&
+            return _sample_present!(contacts, draws, csm, s, pos, members, t, k, rng, plans, cntnr, scale_bound, _keep_past_contact)
+        sample_k_contacts!(contacts, csm, s, pos, members, t, k, rng)
         return _keep_by_scale!(contacts, scale_bound, plans, s, cntnr, rng)
     end
 
@@ -547,6 +620,13 @@ function _keep_by_scale!(contacts::Vector{Individual}, scale_bound::Float32,
         (p >= 1 || gems_rand(rng) < p) && (contacts[kept += 1] = c)
     end
     return resize!(contacts, kept)
+end
+
+# As `_keep_contact`, without closures or `can_be_contacted`: keeps a re-drawn contact with its scale over `scale_bound`
+@inline function _keep_past_contact(c::Individual, scale_bound::Float32,
+        plans::ActivityPlanStore, s::Setting, cntnr::SettingsContainer, rng::Xoshiro)
+    p = _membership_scale(plans, c, s, cntnr; ignore_closures = true) / scale_bound
+    return p >= 1 || gems_rand(rng) < p
 end
 
 
@@ -574,3 +654,6 @@ include.(
     csm isa AgeBasedContactSampling && return f(csm)
     return f(csm)
 end
+
+# here, as the type comes with the include above
+@inline _proposes_uniformly(::ContactparameterSampling) = true

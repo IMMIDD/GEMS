@@ -813,7 +813,7 @@ If you add individuals to a new type during a run (e.g. in a `stepmod`), give it
     A struct keeps one vector per setting, which costs more memory when you have millions of small settings.
     Prefer a declared type unless you need extra fields.
 
-Custom setting types are a bit slower than the built-in ones: GEMS looks up their settings at runtime, and, for members with a `scale` other than `1`, once more per contact.
+Custom setting types are a bit slower than the built-in ones: GEMS looks up their settings at runtime, and, for members with a `scale` other than `1`, again for each time they are drawn.
 Only the first twelve custom types get a fast lookup; for individuals who belong to further types, GEMS searches their settings at each lookup.
 A tick processes custom types in the order of their names, so a simulation turns out the same whatever custom types earlier simulations of the same Julia session used.
 
