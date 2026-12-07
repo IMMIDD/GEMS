@@ -33,8 +33,15 @@ Scales are shares of each day; switch entries off with `set_active!` for whole d
 Scales, `rescale`, inactive entries and `set_scale!` make members absent, and the others meet those present instead.
 Closures, quarantine, homebound and hospitalization drop the contacts drawn on a member, and the others lose them (see Absent Members).
 
-So far, this holds for `ContactparameterSampling`.
-Other contact sampling methods, including `RandomSampling`, the default for settings read without a method, still divide a member's contacts among all members, present or not, and keep each contact with the contact's scale.
+So far, this holds for every contact sampling method with a `contact_rate`.
+Each contact is drawn as the method draws, but only among those present: with `AgeBasedContactSampling`, contacts follow the age weights over the members present.
+For a method of your own, GEMS gives up a contact after as many draws as there are other members, which matters only where those present carry little of the host's weight: if they carry `c` in `n` of it, a contact is lost with a chance of about `exp(-c)`.
+Methods without a `contact_rate`, including `RandomSampling`, the default for settings read without a method, still divide a member's contacts among all members, present or not, and keep each contact with the contact's scale.
+
+`AgeBasedContactSampling` sets a member's contact rate, at most twice its `contactparameter`, from the ages of all members of the setting, whatever their scale, active entry, closure or hospital state.
+A member makes that many contacts while anyone it can draw is present, spread by age weight over those present; the rate is about the `contactparameter` unless a small group mixes ages.
+For example, with weight 1 between children and 0.1 between a child and an adult, a child with one adult gets 0.18 times the `contactparameter`; add a sibling, even at scale 0 or with an inactive entry, and it gets 0.79 times, all with the adult.
+To take someone out of the rate, remove them from the setting.
 
 ## Contact Counts
 

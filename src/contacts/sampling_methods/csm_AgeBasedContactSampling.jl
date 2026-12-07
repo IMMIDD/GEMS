@@ -245,6 +245,12 @@ function sample_k_contacts!(indivs::Vector{Individual}, csm::AgeBasedContactSamp
     return indivs
 end
 
+# The weight `sample_k_contacts!` keeps a uniform candidate with, so GEMS can count out a long draw among
+# those present (`_draw_present!`); it must match the loop above
+@inline _knows_draw_weights(::AgeBasedContactSampling) = true
+@inline _draw_weight(csm::AgeBasedContactSampling, host::Individual, c::Individual) =
+    @inbounds csm.contact_matrix.data[_age_bin(csm, host), _age_bin(csm, c)]
+
 """
     membership_changed!(csm::AgeBasedContactSampling, setting::Setting)
 

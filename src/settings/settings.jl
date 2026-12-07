@@ -47,7 +47,8 @@ setting's real members, not a scratch buffer: writing to it edits membership. Re
 write results into `indivs`.
 
 If its number of contacts is Poisson, also implement `contact_rate` and `contact_rate_bound`, and
-optionally `sample_k_contacts!`, so a simulation can draw that number before it touches the setting.
+optionally `sample_k_contacts!`, so a simulation can draw that number before it touches the setting and
+draw each contact among the members present.
 """
 abstract type ContactSamplingMethod end
 
