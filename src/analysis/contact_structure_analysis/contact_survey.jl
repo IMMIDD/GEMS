@@ -110,7 +110,7 @@ function contact_samples(simulation::Simulation, settingtype::Type{T}, include_n
             members = frame
             _with_sampling_method(s.contact_sampling_method) do csm
                 sample_scaled_contacts!(contacts, draws, csm, s, ind_index, members,
-                    tick(simulation), true, survey_rng, plans, cntnr, s_host, _scale_bound(s))
+                    tick(simulation), survey_rng, plans, cntnr, s_host, _scale_bound(s))
             end
 
             if length(contacts) > 0

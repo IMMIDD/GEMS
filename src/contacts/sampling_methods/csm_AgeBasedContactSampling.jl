@@ -27,6 +27,8 @@ Secondly, we sample with adapted probability mi = mi / m_max
 - `contactparameter::Float64`: Expected value of a Poisson-Distribution used to draw the number of contacts
 - `contact_matrix_file::String`: String path to a file with an `NxN` contact probability matrix
 - `interval::Int64`: Year-intervals of contact matrix (e.g., 5 means, the data contains age-age-couplings for 5-year age groups)
+- `replace::Bool = true` *(optional)*: Whether a contact can be drawn more than once per individual and tick
+- `oversample::Real = 1` *(optional)*: `oversampling` for `replace = false`
 """
 mutable struct AgeBasedContactSampling <: ContactSamplingMethod
     contactparameter::Float64
@@ -39,8 +41,11 @@ mutable struct AgeBasedContactSampling <: ContactSamplingMethod
     rate_cache::Union{Nothing, _AgeRateCache}
     # members per age bin, counted once and then kept current by `membership_changed!`
     bin_counts::Vector{Int}
+    replace::Bool
+    oversample::Float32
 
-    function AgeBasedContactSampling(; contactparameter::Float64, contact_matrix_file::String, interval::Int64)
+    function AgeBasedContactSampling(; contactparameter::Float64, contact_matrix_file::String, interval::Int64,
+            replace::Bool = true, oversample::Real = 1)
         if contactparameter < 0
             throw(ArgumentError("'contactparameter' is $contactparameter, but the 'contactparameter' has to be non-negative!"))
         end
@@ -53,27 +58,30 @@ mutable struct AgeBasedContactSampling <: ContactSamplingMethod
         end
         aggregation_bound = size(matrix)[1] * interval
         contact_matrix = ContactMatrix{Float64}(matrix, interval, aggregation_bound)
-        return AgeBasedContactSampling(contactparameter, interval, contact_matrix, Float64[])
+        return AgeBasedContactSampling(contactparameter, interval, contact_matrix, Float64[], replace, oversample)
     end
 
-    function AgeBasedContactSampling(contactparameter::Float64, interval::Int64, contact_matrix::ContactMatrix{Float64}, age_pyramid::Vector{Float64})
+    function AgeBasedContactSampling(contactparameter::Float64, interval::Int64, contact_matrix::ContactMatrix{Float64}, age_pyramid::Vector{Float64},
+            replace::Bool = true, oversample::Real = 1)
         if contactparameter < 0
             throw(ArgumentError("'contactparameter' is $contactparameter, but the 'contactparameter' has to be non-negative!"))
         end
         # a contact's acceptance m / m_max must be a probability
         any(<(0), contact_matrix.data) && throw(ArgumentError("'contact_matrix' has negative entries, but contact weights have to be non-negative!"))
+        oversample >= 1 || throw(ArgumentError("'oversample' is $oversample, but it has to be at least 1!"))
         row_max = vec(maximum(contact_matrix.data, dims = 2))
-        return new(contactparameter, interval, contact_matrix, age_pyramid, row_max, nothing, Int[])
+        return new(contactparameter, interval, contact_matrix, age_pyramid, row_max, nothing, Int[], replace, oversample)
     end
 end
 
 """
-    sample_contacts!(indivs::Vector{Individual}, contactparameter_sampling::AgeBasedContactSampling, setting::Setting, individual_index::Int, members::AbstractVector{Individual}, tick::Int16, replace::Bool, rng::Xoshiro)
+    sample_contacts!(indivs::Vector{Individual}, contactparameter_sampling::AgeBasedContactSampling, setting::Setting, individual_index::Int, members::AbstractVector{Individual}, tick::Int16, rng::Xoshiro)
 
-Sample random contacts based on a spread around `contactparameter_sampling.contactparameter` with weighted sampling based on age distance.
+Sample random contacts based on a spread around `contactparameter_sampling.contactparameter` with weighted sampling based on age distance,
+with replacement unless the method was built with `replace = false`.
 The `indivs` buffer is expected to be empty on entry and will be filled with the sampled contacts in-place.
 """
-function sample_contacts!(indivs::Vector{Individual}, contactparameter_sampling::AgeBasedContactSampling, setting::Setting, individual_index::Int, members::AbstractVector{Individual}, tick::Int16, replace::Bool, rng::Xoshiro)
+function sample_contacts!(indivs::Vector{Individual}, contactparameter_sampling::AgeBasedContactSampling, setting::Setting, individual_index::Int, members::AbstractVector{Individual}, tick::Int16, rng::Xoshiro)
     if isempty(members)
         throw(ArgumentError("No Individual is present in $setting. Please provide a Setting, where at least 1 Individual is present!"))
     end
@@ -116,7 +124,7 @@ function sample_contacts!(indivs::Vector{Individual}, contactparameter_sampling:
         return indivs
     end
 
-    if replace
+    if contactparameter_sampling.replace
         # sample contacts, each a uniform draw among everyone present but the individual
         n0 = length(indivs)
         resize!(indivs, n0 + number_of_contacts)
@@ -183,6 +191,20 @@ Returns twice the `contactparameter`, as leaving the host out raises the others'
 """
 contact_rate_bound(contactparameter_sampling::AgeBasedContactSampling)::Float64 = 2 * contactparameter_sampling.contactparameter
 
+"""
+    with_replacement(contactparameter_sampling::AgeBasedContactSampling)::Bool
+
+Returns `replace`.
+"""
+with_replacement(contactparameter_sampling::AgeBasedContactSampling)::Bool = contactparameter_sampling.replace
+
+"""
+    oversampling(contactparameter_sampling::AgeBasedContactSampling)::Float32
+
+Returns `oversample`.
+"""
+oversampling(contactparameter_sampling::AgeBasedContactSampling)::Float32 = contactparameter_sampling.oversample
+
 # the matrix row or column of `individual`'s age
 @inline _age_bin(csm::AgeBasedContactSampling, individual::Individual) =
     (min(individual.age, csm.contact_matrix.aggregation_bound - 1) ÷ csm.contact_matrix.interval_steps) + 1
@@ -244,6 +266,12 @@ function sample_k_contacts!(indivs::Vector{Individual}, csm::AgeBasedContactSamp
     end
     return indivs
 end
+
+# The weight `sample_k_contacts!` keeps a uniform candidate with, so a long draw among those present can
+# pick one by weight (`_draw_present!`); it must match the loop above
+@inline _knows_draw_weights(::AgeBasedContactSampling) = true
+@inline _draw_weight(csm::AgeBasedContactSampling, host::Individual, c::Individual) =
+    @inbounds csm.contact_matrix.data[_age_bin(csm, host), _age_bin(csm, c)]
 
 """
     membership_changed!(csm::AgeBasedContactSampling, setting::Setting)

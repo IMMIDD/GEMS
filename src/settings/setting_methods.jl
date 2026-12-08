@@ -280,27 +280,20 @@ end
 Precomputes and statically assigns the AGS field for all ContainerSettings
 """
 function precompute_ags!(sim::Simulation)
-    function _calc_ags(stng::Setting)::AGS
-        if stng isa IndividualSetting
-            return stng.ags
-        end
-        if length(stng.contains) > 0
-            child = settings(sim, contains_type(typeof(stng)))[first(stng.contains)]
-            stng.ags = _calc_ags(child)
-            return stng.ags
-        else
-            stng.ags = AGS()
-            return stng.ags
-        end
+    cntnr = settingscontainer(sim)
+    # children first, so each container copies a finished AGS
+    types = sort!([st for st in settingtypes(cntnr) if st <: ContainerSetting], by = _container_depth)
+    for st in types
+        _precompute_ags!(get(cntnr, st), get(cntnr, contains_type(st)))
     end
+end
 
-    for st in settingtypes(settingscontainer(sim))
-        if st <: ContainerSetting
-            for s in get(settingscontainer(sim), st)
-                _calc_ags(s)
-            end
-        end
+# Sets each container's AGS to its first child's, or to the empty AGS without children; a function barrier.
+function _precompute_ags!(containers::Vector{C}, children::Vector) where {C<:ContainerSetting}
+    Threads.@threads for c in containers
+        c.ags = isempty(c.contains) ? AGS() : children[first(c.contains)].ags
     end
+    return nothing
 end
 
 
@@ -610,7 +603,7 @@ function _set_type_contact_sampling_method!(sim::Simulation, ::Type{T}, csm::Con
     cntnr.type_methods_changed[t] = false
     _set_contact_sampling_method!(settings(cntnr, T), stored, T)
     # every setting of the type now holds it, so its bound is exact
-    cntnr.rate_bounds[t] = contact_rate_bound(csm)
+    cntnr.rate_bounds[t] = _ahead_rate_bound(csm)
     return nothing
 end
 
@@ -670,12 +663,16 @@ function _refresh_scale_bound!(plans::ActivityPlanStore, s::T) where {T<:Individ
     return _set_scale_bound!(s, b)
 end
 
-# a pooled leaf's containers pick up its new bound when its block is repacked
+# a pooled leaf's containers recount its new bound when its block is repacked; a raise reaches them at once, so a
+# setting's bound covers its members also before the repack
 function _set_scale_bound!(s::T, b::Float32) where {T<:IndividualSetting}
     (hasfield(T, :scale_bound) && s.scale_bound != b) || return nothing
+    raised = b > s.scale_bound
     s.scale_bound = b
     pool = _pool(s)
-    pool === nothing || _mark_dirty!(pool, s)
+    pool === nothing && return nothing
+    _mark_dirty!(pool, s)
+    raised && pool isa HierarchicalSettingPool && _raise_container_bounds!(pool, s, b)
     return nothing
 end
 

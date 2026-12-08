@@ -71,6 +71,8 @@ Types added with `declare_setting_type!` and settings created by setting layers 
 
 Memberships and scales are the same on every tick; there are no weekday or calendar schedules yet.
 A `stepmod` can change them with `add_member!`, `remove_member!` and `set_scale!`, or switch single entries off and back on with `set_active!`, for example offices at weekends.
+`set_active!` is for schedules: while an entry is off, the setting's other members meet each other instead.
+For temporary absences, such as an ill colleague, use quarantine, homebound or closures, which drop the contacts instead.
 A `stepmod` runs at the end of a tick, so its changes apply from the next one; contact tracing replays past days with the current switches.
 
 

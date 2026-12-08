@@ -212,8 +212,8 @@ Keeping that layout means repacking after edits; settings no container holds use
 - `container_levels::Tuple`: One `ContainerLevel` per container type, so each level's vectors
     stay concretely typed and a splat over the tuple specialises per level.
 - `blocks::PoolBlocks`: The leaves cut into independently repackable blocks.
-- `buffer::RepackBuffer` *(internal)*: What a repack on one task and `_count_repeats` work in.
-- `task_buffers::Vector{RepackBuffer}` *(internal)*: One per task of a repack on several tasks,
+- `buffer::RepackBuffer` *(internal)*: What a repack or `_count_repeats` on one task works in.
+- `task_buffers::Vector{RepackBuffer}` *(internal)*: One per task of a repack or `_count_repeats` on several tasks,
     each created by its task. Empty until the first one.
 """
 mutable struct HierarchicalSettingPool

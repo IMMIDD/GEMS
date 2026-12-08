@@ -180,10 +180,16 @@ function _check_contiguous_ids(cntnr::SettingsContainer)
         (T <: ContainerSetting || is_pooled_leaf(T)) || continue
         stngs = get(cntnr.settings, T, ())
         isempty(stngs) && continue
-        for (i, s) in enumerate(stngs)
-            id(s) == i || error("$T ids must be 1..$(length(stngs)) to build a setting pool; " *
-                                "entry $i has id $(id(s)). Run `new_setting_ids!` first.")
-        end
+        _check_ids_are_positions(stngs, T)
+    end
+    return nothing
+end
+
+# Errors unless each type-`T` setting's id is its position in `stngs`, a concretely typed vector.
+function _check_ids_are_positions(stngs::Vector, ::Type{T}) where {T}
+    for (i, s) in enumerate(stngs)
+        id(s) == i || error("$T ids must be 1..$(length(stngs)) to build a setting pool; " *
+                            "entry $i has id $(id(s)). Run `new_setting_ids!` first.")
     end
     return nothing
 end
@@ -275,19 +281,16 @@ function _build_pool!(cntnr::SettingsContainer, ::Type{L}, slack::Float64) where
         l.pool_leaf = Int32(i)
     end
     # every frame starts empty; the repack fills those of containers with leaves, the rest stay empty
-    for lv in pool.container_levels, c in lv.containers
-        c.pool = pool
-        c.pool_offset, c.pool_length, c.pool_runs = Int32(0), Int32(0), nothing
-        hasfield(typeof(c), :scale_bound) && (c.scale_bound = 1.0f0)
-        hasfield(typeof(c), :closed_below) && (c.closed_below = Int32(0))
+    for lv in pool.container_levels
+        _reset_frames!(pool, lv.containers)
     end
     # closures made before the build count too
     foreach(l -> is_open(l) || _count_closed_above!(pool, l, 1), leaves)
-    for lv in pool.container_levels, c in lv.containers
-        is_open(c) || _count_closed_above!(pool, c, 1)
+    for lv in pool.container_levels
+        _count_closed_containers!(pool, lv.containers)
     end
     # counted once here; the edits keep it exact
-    pool.repeats = _count_repeats(pool, leaves)
+    pool.repeats = _count_repeats(pool)
     _repack_all!(pool)
     return pool
 end
@@ -339,11 +342,30 @@ function _block_containers(rs::Vector{UnitRange{Int}}, blocks::PoolBlocks, ::Typ
     return ptr, idx
 end
 
-# each container's leaf range; a barrier like `_take_leaves!`
+# Empties every container's frame and points it at `pool`; a barrier like `_take_leaves!`.
+function _reset_frames!(pool::HierarchicalSettingPool, cs::Vector{C}) where {C<:ContainerSetting}
+    for c in cs
+        c.pool = pool
+        c.pool_offset, c.pool_length, c.pool_runs = Int32(0), Int32(0), nothing
+        hasfield(typeof(c), :scale_bound) && (c.scale_bound = 1.0f0)
+        hasfield(typeof(c), :closed_below) && (c.closed_below = Int32(0))
+    end
+    return nothing
+end
+
+# Counts each closed container of `cs` in the containers above it; a barrier like `_reset_frames!`.
+function _count_closed_containers!(pool::HierarchicalSettingPool, cs::Vector{C}) where {C<:ContainerSetting}
+    for c in cs
+        is_open(c) || _count_closed_above!(pool, c, 1)
+    end
+    return nothing
+end
+
+# each container's leaf range, in parallel; a barrier like `_take_leaves!`
 function _leaf_ranges(pos, cntnr::SettingsContainer, cs::Vector{C}) where {C<:ContainerSetting}
     rs = Vector{UnitRange{Int}}(undef, length(cs))
-    for (i, c) in enumerate(cs)
-        lo, hi = _leaf_span(pos, cntnr, c)
+    Threads.@threads for i in eachindex(cs)
+        lo, hi = _leaf_span(pos, cntnr, cs[i])
         rs[i] = hi == 0 ? (1:0) : (lo:hi)
     end
     return rs
@@ -371,9 +393,13 @@ end
 function _dfs_leaves(cntnr::SettingsContainer, ::Type{L}) where {L<:IndividualSetting}
     leaves = settings(cntnr, L)
     order = Vector{L}()
-    taken = falses(length(leaves)) # ids are contiguous 1..n by now
+    # ids are contiguous 1..n by now; a byte per leaf, so tasks can mark leaves at once
+    taken = zeros(Bool, length(leaves))
 
-    for C in reverse(container_chain(L))
+    chain = reverse(container_chain(L))
+    # a setting has one parent, so the roots' subtrees share no leaf
+    isempty(chain) || _take_roots!(order, taken, cntnr, settings(cntnr, first(chain)))
+    for C in chain[2:end]
         _take_leaves!(order, taken, cntnr, settings(cntnr, C))
     end
     for leaf in leaves
@@ -387,6 +413,19 @@ function _take_leaves!(order, taken, cntnr::SettingsContainer, cs::Vector{C}) wh
     for s in cs
         _take_leaf!(order, taken, cntnr, s)
     end
+    return nothing
+end
+
+# `_take_leaves!` over roots whose subtrees share no leaf: chunks walk theirs at once and are joined in root order.
+function _take_roots!(order::Vector{L}, taken, cntnr::SettingsContainer, roots::Vector{C}) where {L, C<:Setting}
+    chunks = _thread_chunks(eachindex(roots))
+    parts = [L[] for _ in chunks]
+    Threads.@threads for k in eachindex(chunks)
+        for i in chunks[k]
+            _take_leaf!(parts[k], taken, cntnr, roots[i])
+        end
+    end
+    foreach(p -> append!(order, p), parts)
     return nothing
 end
 
@@ -454,6 +493,15 @@ function _count_closed_above!(pool::HierarchicalSettingPool, s::S, delta::Int) w
     parent = @inbounds (pool.container_levels[_container_depth(P)]::ContainerLevel{P}).containers[s.contained]
     parent.closed_below += Int32(delta)
     return _count_closed_above!(pool, parent, delta)
+end
+
+# Raises the scale bound of every container above `s` to at least `b`, stopping at a setting without a parent.
+function _raise_container_bounds!(pool::HierarchicalSettingPool, s::S, b::Float32) where {S<:Setting}
+    _has_container(s) || return nothing
+    P = contained_type(S)
+    parent = @inbounds (pool.container_levels[_container_depth(P)]::ContainerLevel{P}).containers[s.contained]
+    hasfield(P, :scale_bound) && parent.scale_bound < b && (parent.scale_bound = b)
+    return _raise_container_bounds!(pool, parent, b)
 end
 
 # Whether every setting of the hierarchy with leaf type `L` is open. `false` if `L` has no pool
@@ -896,20 +944,25 @@ end
 
 # Memberships beyond the first, counted per block, since no container straddles one. This also keeps
 # the dup table one block wide.
-function _count_repeats(pool::HierarchicalSettingPool, leaves::Vector{T}) where {T<:IndividualSetting}
-    bl = pool.blocks
-    tbl = pool.buffer.dup_table
+function _count_repeats(pool::HierarchicalSettingPool)
+    n = Threads.Atomic{Int}(0)
+    _foreach_block!(pool, 1:nblocks(pool.blocks)) do _, leaves, b, buf, _...
+        k = _block_repeats(pool.blocks, leaves, b, buf.dup_table)
+        k == 0 || Threads.atomic_add!(n, k)
+    end
+    return n[]
+end
+
+# Memberships beyond the first in block `b`, found with `tbl`.
+function _block_repeats(bl::PoolBlocks, leaves::Vector{T}, b::Int, tbl::DupTable) where {T<:IndividualSetting}
+    total = _block_members(bl, leaves, b)
+    total == 0 && return 0
+    _start_scan!(tbl, total)
     n = 0
-    for b in 1:nblocks(bl)
-        r = leaves_of(bl, b)
-        total = _block_members(bl, leaves, b)
-        total == 0 && continue
-        _start_scan!(tbl, total)
-        p = 0
-        @inbounds for j in r, m in individuals(leaves[j])
-            p += 1
-            _first_seen!(tbl, _identity(m), p) == 0 || (n += 1)
-        end
+    p = 0
+    @inbounds for j in leaves_of(bl, b), m in individuals(leaves[j])
+        p += 1
+        _first_seen!(tbl, _identity(m), p) == 0 || (n += 1)
     end
     return n
 end

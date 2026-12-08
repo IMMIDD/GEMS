@@ -13,7 +13,42 @@ struct ScaleReadSetting <: IndividualSetting end
 # its own char: its default 'S' would clash with infectionstest's SpreadTestSetting
 register_setting_type!(ScaleReadSetting; char = 'Z')
 const SCALE_READS = Ref(0)
-GEMS._membership_scale(::ActivityPlanStore, ::Individual, ::ScaleReadSetting, ::GEMS.SettingsContainer) = (SCALE_READS[] += 1; 1.0f0)
+GEMS._membership_scale(::ActivityPlanStore, ::Individual, ::ScaleReadSetting, ::GEMS.SettingsContainer; ignore_closures::Bool = false) =
+    (SCALE_READS[] += 1; 1.0f0)
+
+# a sampler with a contact rate whose draw weights GEMS doesn't know: members with even ids are drawn twice as often
+struct WeightedTestSampler <: ContactSamplingMethod
+    rate::Float64
+end
+function GEMS.sample_contacts!(indivs::Vector{Individual}, csm::WeightedTestSampler, setting::Setting, idx::Int,
+        members::AbstractVector{Individual}, tick::Int16, rng::Xoshiro)
+    for _ in 1:gems_rand(rng, Poisson(csm.rate))
+        while true
+            c = members[mod(idx + gems_rand(rng, 1:(length(members) - 1)) - 1, length(members)) + 1]
+            (iseven(id(c)) || gems_rand(rng) < 0.5) && (push!(indivs, c); break)
+        end
+    end
+    return indivs
+end
+GEMS.contact_rate(csm::WeightedTestSampler, setting::Setting, idx::Int, members::AbstractVector{Individual}, tick::Int16) =
+    length(members) > 1 ? csm.rate : 0.0
+GEMS.contact_rate_bound(csm::WeightedTestSampler) = csm.rate
+
+# another sampler's draws and `replace` without its contact rate or traits, so scaled sampling takes the old path for it
+struct PlainTestSampler{C<:ContactSamplingMethod} <: ContactSamplingMethod
+    inner::C
+end
+GEMS.sample_contacts!(indivs::Vector{Individual}, csm::PlainTestSampler, setting::Setting, idx::Int,
+        members::AbstractVector{Individual}, tick::Int16, rng::Xoshiro) =
+    sample_contacts!(indivs, csm.inner, setting, idx, members, tick, rng)
+GEMS.with_replacement(csm::PlainTestSampler) = GEMS.with_replacement(csm.inner)
+GEMS.oversampling(csm::PlainTestSampler) = GEMS.oversampling(csm.inner)
+
+# `csm` with `replace` and `oversample`, for the samplers that take them
+with_replace(csm::ContactparameterSampling, replace, oversample) = ContactparameterSampling(csm.contactparameter, replace, oversample)
+with_replace(::RandomSampling, replace, oversample) = RandomSampling(replace = replace, oversample = oversample)
+with_replace(csm::PlainTestSampler, replace, oversample) = PlainTestSampler(with_replace(csm.inner, replace, oversample))
+with_replace(csm, replace, oversample) = replace && oversample == 1 ? csm : error("$(typeof(csm)) takes no replace or oversample")
 
 # more setting types than the membership mask has slots, and a container type, which gets none
 for k in 1:13
@@ -1378,13 +1413,13 @@ end
         present = GEMS.living_members(hh, cntnr)
         draws = Individual[]
         sampled(s, p, rng, s_host, bound; replace = true, oversample = 1) = GEMS.sample_scaled_contacts!(Individual[], draws,
-            contact_sampling_method(s), s, 1, p, Int16(1), replace, rng, plans, cntnr, Float32(s_host), Float32(bound);
-            oversample = Float32(oversample))
+            with_replace(contact_sampling_method(s), replace, oversample), s, 1, p, Int16(1), rng, plans, cntnr,
+            Float32(s_host), Float32(bound))
 
         # unscaled, it is the plain draw with no extra randomness
         r1 = Xoshiro(7); r2 = copy(r1)
         plain = Individual[]
-        sample_contacts!(plain, csm, hh, 1, present, Int16(1), true, r1)
+        sample_contacts!(plain, csm, hh, 1, present, Int16(1), r1)
         @test sampled(hh, present, r2, 1, 1) == plain
         @test r1 == r2
         @test isempty(sampled(hh, present, Xoshiro(7), 0, 1))
@@ -1438,7 +1473,7 @@ end
         alone = Individual(id = Int32(13), age = 30, sex = 1)
         hh3 = Household(id = Int32(3), contact_sampling_method = RandomSampling(), individuals = [alone])
         p3 = GEMS.living_members(hh3, cntnr)
-        @test_throws ArgumentError sample_contacts!(Individual[], RandomSampling(), hh3, 1, p3, Int16(1), true, Xoshiro(1))
+        @test_throws ArgumentError sample_contacts!(Individual[], RandomSampling(), hh3, 1, p3, Int16(1), Xoshiro(1))
         r3 = Xoshiro(5); r3_before = copy(r3)
         @test isempty(sampled(hh3, p3, r3, 1, 1))
         @test r3 == r3_before
@@ -1461,7 +1496,7 @@ end
         assign_member_indices!(pop, cntnr)
         plans = activity_plans(pop)
 
-        # the scale keep, and the unique keep with thin = 1, decide and draw exactly as the unthinned keep
+        # the scale keep, and the unique keep with thin = 1 against `bound / w`, decide and draw exactly as the unthinned keep
         function unthinned_keep(c, f, bound, s, rng)
             p = f * GEMS._membership_scale(plans, c, s, cntnr) / bound
             return p >= 1 || gems_rand(rng) < p
@@ -1475,21 +1510,23 @@ end
                 bound > 0 || continue
                 same &= GEMS._keep_contact(c, bound, plans, s, cntnr, r1) == unthinned_keep(c, 1.0f0, bound, s, r2)
                 for w in Float32[0.2, 1, 1.5, 3]
-                    same &= GEMS._keep_unique_contact(c, w, 1.0f0, bound, plans, s, cntnr, r1) == unthinned_keep(c, w, bound, s, r2)
+                    same &= GEMS._keep_unique_contact(c, w, 1.0f0, bound, plans, s, cntnr, r1, false) ==
+                        unthinned_keep(c, 1.0f0, bound / w, s, r2)
                 end
             end
         end
         @test same
         @test r1 == r2
 
-        # the sampler thins before drawing, so a contact's scale is read only for the draws thinning keeps
+        # the sampler thins before drawing, so a contact's scale is read only for the draws thinning keeps:
+        # once to see whether it is present, once to keep it
         SCALE_READS[] = 0
         rr = Xoshiro(5)
         kept = sum(1:10_000) do _
             length(GEMS.sample_scaled_contacts!(Individual[], Individual[], ContactparameterSampling(2.0), ScaleReadSetting(),
-                1, inds, Int16(1), true, rr, plans, cntnr, 1.0f0, 1.0f0; thin = 0.1f0))
+                1, inds, Int16(1), rr, plans, cntnr, 1.0f0, 1.0f0; thin = 0.1f0))
         end
-        @test SCALE_READS[] == kept
+        @test SCALE_READS[] == 2 * kept
         @test isapprox(kept / 10_000, 0.2; atol = 0.02)
 
         plain = ActivityPlanStore()
@@ -1498,8 +1535,8 @@ end
         draws = Individual[]
         rng = Xoshiro(11)
         sampled(s, p, s_host, bound, thin; replace = true, store = plain) = GEMS.sample_scaled_contacts!(Individual[], draws,
-            contact_sampling_method(s), s, 1, p, Int16(1), replace, rng, store, empty_cntnr, Float32(s_host), Float32(bound);
-            thin = Float32(thin))
+            with_replace(contact_sampling_method(s), replace, 1), s, 1, p, Int16(1), rng, store, empty_cntnr, Float32(s_host),
+            Float32(bound); thin = Float32(thin))
 
         # contacts thin by `thin` whether the host draws once, several times, or against a raised bound
         hh = Household(id = Int32(1), contact_sampling_method = ContactparameterSampling(20.0),
@@ -1557,6 +1594,346 @@ end
             end
         end
         @test within
+    end
+
+    @testset "Present contact sampling" begin
+        # E[w / (w + Y)], Y the summed weight of `others` present, given as (weight, presence) pairs; summed over
+        # how many of each kind are present
+        function weighted_share(w, others)
+            kinds = collect(countmap(others))
+            function over(c, present)
+                c > length(kinds) && return w / (w + present)
+                (wk, pk), nk = kinds[c]
+                return sum(binomial(nk, m) * pk^m * (1 - pk)^(nk - m) * over(c + 1, present + m * wk) for m in 0:nk)
+            end
+            return over(1, 0.0)
+        end
+        # the rate at which host `i` meets each member, for scales `s` as stored, the host's contact rate `r`
+        # and draw weights `w(i, j)`
+        function model_rates(s, i, r, w = (i, j) -> 1.0)
+            q = Float64.(Float16.(s))
+            return [j == i || w(i, j) == 0 ? 0.0 :
+                    r * q[i] * q[j] * weighted_share(w(i, j), [(w(i, l), min(q[l], 1.0)) for l in eachindex(q) if l != i && l != j])
+                    for j in eachindex(q)]
+        end
+        # a scale as a plan entry stores it
+        stored(x) = Float64(Float16(x))
+        # a mean of `n` Poisson counts against its rate
+        agrees(mean, rate, n) = abs(mean - rate) < 4 * sqrt(rate / n) + 1e-12
+        # the mean contacts with each of `members` over `n` calls of `draw`
+        function mean_contacts(draw, members, n)
+            counts = zeros(length(members))
+            for _ in 1:n, c in draw()
+                counts[findfirst(m -> m === c, members)] += 1
+            end
+            return counts ./ n
+        end
+        spread(s, plans, cntnr, members, i, bound, rng; csm = contact_sampling_method(s), replace = true, kwargs...) =
+            GEMS.sample_scaled_contacts!(Individual[], Individual[], with_replace(csm, replace, 1), s, i, members, Int16(1), rng,
+                plans, cntnr, GEMS._membership_scale(plans, members[i], s, cntnr), Float32(bound); kwargs...)
+
+        cntnr = SettingsContainer()
+        # a household of members with scales `s` and ages `ages`, sampled with `csm`
+        function household(s, r; csm = ContactparameterSampling(Float64(r)), ages = fill(30, length(s)))
+            plans = ActivityPlanStore()
+            inds = [Individual(id = Int32(j), age = ages[j], sex = 1) for j in eachindex(s)]
+            for j in eachindex(s)
+                s[j] == 1 || plan_add!(plans, inds[j], PlanEntry(Household, Int32(1), Int32(j), s[j]))
+            end
+            hh = Household(id = Int32(1), contact_sampling_method = csm, individuals = inds)
+            return hh, plans, GEMS.living_members(hh, cntnr)
+        end
+        r = 4.0
+        n = 40_000
+        rng = Xoshiro(1)
+
+        # a grandchild at 0.1 leaves the couple almost all their contacts, and a spouse's total at r
+        s = [1, 1, 0.1]
+        hh, plans, p = household(s, r)
+        m = mean_contacts(() -> spread(hh, plans, cntnr, p, 1, 1, rng), p, n)
+        @test all(agrees.(m, model_rates(s, 1, r), n))
+        @test agrees(sum(m), r, n)
+
+        # mixed scales, one above 1: the model's symmetric rates, whatever the bound
+        s = [0.5, 1, 0.25, 0.8, 2.0]
+        @test model_rates(s, 1, r)[5] ≈ model_rates(s, 5, r)[1]
+        hh, plans, p = household(s, r)
+        for bound in (2, 3), host in (1, 5)
+            m = mean_contacts(() -> spread(hh, plans, cntnr, p, host, bound, rng), p, n)
+            @test all(agrees.(m, model_rates(s, host, r), n))
+        end
+
+        # a member at scale 0, or with its entry inactive, is as if it weren't there
+        hh, plans, p = household([1, 1, 0], r)
+        @test agrees(mean_contacts(() -> spread(hh, plans, cntnr, p, 1, 1, rng), p, n)[2], r, n)
+        hh, plans, p = household([1, 1, 1], r)
+        plan_add!(plans, p[3], PlanEntry(Household, Int32(1), Int32(3), 1.0))
+        entry_active!(plans, p[3], GEMS.plan_slot(plans, p[3], Household), false)
+        m = mean_contacts(() -> spread(hh, plans, cntnr, p, 1, 1, rng), p, n)
+        @test agrees(m[2], r, n) && m[3] == 0
+
+        # a hospitalized member drains: the others keep meeting at the rate they had with it there
+        hh, plans, p = household([1, 1, 1], r)
+        p[3].hospital_demands = Int16(1)
+        m = mean_contacts(() -> spread(hh, plans, cntnr, p, 1, 1, rng), p, n)
+        @test agrees(m[2], r / 2, n) && m[3] == 0
+
+        # many drawn absent before one is present, and attempts where nobody is, which totals show
+        n_long = 100_000
+        for s in ([1.0; 1.0; fill(0.05, 40)], [1.0; fill(0.05, 40)])
+            hh, plans, p = household(s, r)
+            m = mean_contacts(() -> spread(hh, plans, cntnr, p, 1, 1, rng), p, n_long)
+            rates = model_rates(s, 1, r)
+            @test agrees(m[2], rates[2], n_long) && agrees(sum(m), sum(rates), n_long)
+        end
+
+        # a count drawn ahead of the visit and thinned to it, with `thin`
+        s = [1, 1, 0.1]
+        hh, plans, p = household(s, r)
+        draw_ahead() = GEMS._ContactDraw(gems_rand(rng, Poisson(8.0)), 8.0)
+        m = mean_contacts(() -> spread(hh, plans, cntnr, p, 1, 1, rng; thin = 0.5f0, drawn = draw_ahead()), p, n)
+        @test all(agrees.(m, 0.5 .* model_rates(s, 1, r), n))
+
+        # picking by weight relies on the draw weights GEMS assumes: uniform for ContactparameterSampling
+        hh, plans, p = household(ones(8), r)
+        csm = contact_sampling_method(hh)
+        @test GEMS._knows_draw_weights(csm) && all(c -> GEMS._draw_weight(csm, p[1], c) == 1, p[2:end])
+        picks = mean_contacts(() -> sample_k_contacts!(Individual[], csm, hh, 1, p, Int16(1), 1, rng), p, 70_000)
+        @test picks[1] == 0 && all(x -> abs(x - 1 / 7) < 4 * sqrt(1 / 7 * 6 / 7 / 70_000), picks[2:end])
+
+        # age weights: children (age 5) meet children with weight 1 and adults (age 35) with 0.1; adults the reverse
+        mixing = zeros(10, 10)
+        mixing[1, 1] = mixing[4, 4] = 1.0
+        mixing[1, 4] = mixing[4, 1] = 0.1
+        age_based(mx = mixing) = AgeBasedContactSampling(r, 10, ContactMatrix{Float64}(mx, 10, 100), Float64[])
+        age_weight(ages) = (i, j) -> mixing[ages[i] ÷ 10 + 1, ages[j] ÷ 10 + 1]
+        @test GEMS._knows_draw_weights(age_based())
+        ages = [5; fill(35, 4); 5; 5]
+        hh, plans, p = household(ones(7), r; csm = age_based(), ages = ages)
+        csm = contact_sampling_method(hh)
+        @test all(j -> GEMS._draw_weight(csm, p[1], p[j]) == age_weight(ages)(1, j), 2:7)
+        picks = mean_contacts(() -> sample_k_contacts!(Individual[], csm, hh, 1, p, Int16(1), 1, rng), p, 70_000)
+        shares = [0.0; [age_weight(ages)(1, j) for j in 2:7] ./ sum(age_weight(ages)(1, j) for j in 2:7)]
+        @test all(j -> abs(picks[j] - shares[j]) < 4 * sqrt(shares[j] * (1 - shares[j]) / 70_000) + 1e-12, 2:7)
+
+        # a child with another child at 0.1 and 8 adults keeps its rate, now spent on the adults present
+        s = [1.0; 0.1; ones(8)]
+        ages = [5; 5; fill(35, 8)]
+        hh, plans, p = household(s, r; csm = age_based(), ages = ages)
+        rate = contact_rate(contact_sampling_method(hh), hh, 1, p, Int16(1))
+        m_host = mean_contacts(() -> spread(hh, plans, cntnr, p, 1, 1, rng), p, n)
+        @test all(agrees.(m_host, model_rates(s, 1, rate, age_weight(ages)), n))
+        @test agrees(sum(m_host), rate, n)
+
+        # its rate counts every member: a child with one adult gets 2 * 0.1 / 1.1 of cp, with another child at
+        # scale 0 too, 3 * 1.1 / (2 * 2.1), all with the adult
+        hh, plans, p = household([1, 1], r; csm = age_based(), ages = [5, 35])
+        @test agrees(mean_contacts(() -> spread(hh, plans, cntnr, p, 1, 1, rng), p, n)[2], r * 2 * 0.1 / 1.1, n)
+        hh, plans, p = household([1, 1, 0], r; csm = age_based(), ages = [5, 35, 5])
+        @test agrees(mean_contacts(() -> spread(hh, plans, cntnr, p, 1, 1, rng), p, n)[2], r * 3 * 1.1 / (2 * 2.1), n)
+
+        # picking by weight: everyone present one time in 20, so long draws are common
+        s = [1.0; fill(0.05, 40)]
+        ages = [5; fill(5, 30); fill(35, 10)]
+        hh, plans, p = household(s, r; csm = age_based(), ages = ages)
+        rate = contact_rate(contact_sampling_method(hh), hh, 1, p, Int16(1))
+        rates = model_rates(s, 1, rate, age_weight(ages))
+        m_host = mean_contacts(() -> spread(hh, plans, cntnr, p, 1, 1, rng), p, n_long)
+        @test agrees(sum(m_host[2:31]), sum(rates[2:31]), n_long) && agrees(sum(m_host[32:41]), sum(rates[32:41]), n_long)
+        # nobody the host can draw is present: every attempt is lost, and each ends
+        children_only = copy(mixing)
+        children_only[1, 4] = 0.0
+        hh, plans, p = household([1, 0, 1, 1], r; csm = age_based(children_only), ages = [5, 5, 35, 35])
+        @test sum(mean_contacts(() -> spread(hh, plans, cntnr, p, 1, 1, rng), p, 1_000)) == 0
+
+        # draw weights GEMS doesn't know: exact while those present carry the host's weight, and the attempt
+        # is given up after as many draws as there are others
+        # (with the fractional members all absent, 9 draws all miss with chance (5/14)^9, about 1e-4)
+        s = [1, 0.5, 1, 1, 0.3, 1, 1, 0.8, 1, 1]
+        hh, plans, p = household(s, r; csm = WeightedTestSampler(r))
+        @test !GEMS._knows_draw_weights(contact_sampling_method(hh))
+        m_host = mean_contacts(() -> spread(hh, plans, cntnr, p, 1, 1, rng), p, n)
+        @test all(agrees.(m_host, model_rates(s, 1, r, (i, j) -> iseven(j) ? 2.0 : 1.0), n))
+        hh, plans, p = household([1, 0, 0, 0], r; csm = WeightedTestSampler(r))
+        @test sum(mean_contacts(() -> spread(hh, plans, cntnr, p, 1, 1, rng), p, 1_000)) == 0
+
+        # under one key, 40 members are present as 40 independent coins would have them; with the key given,
+        # nothing is drawn from `rng`
+        n_keys = 20_000
+        below = [count(id -> first(GEMS._is_present(0.05f0, Int32(id), UInt64(2key + 1), rng)), 1:40) for key in 1:n_keys]
+        @test abs(mean(below) - 2) < 4 * sqrt(1.9 / n_keys)
+        @test abs(mean(==(0), below) - 0.95^40) < 4 * sqrt(0.95^40 * (1 - 0.95^40) / n_keys)
+
+        # a year of two classes; members 5 and 6 are in both, at scales `scale(id, class)`
+        function school(scale; csm = ContactparameterSampling(r), ages = fill(30, 10))
+            scntnr = SettingsContainer()
+            add_types!(scntnr, [SchoolClass, SchoolYear])
+            inds = [Individual(id = Int32(j), age = ages[j], sex = 1) for j in 1:10]
+            cs = [SchoolClass(id = Int32(1), individuals = inds[1:6], contained = Int32(1)),
+                  SchoolClass(id = Int32(2), individuals = inds[5:10], contained = Int32(1))]
+            yr = SchoolYear(id = Int32(1), contains = Int32[1, 2], contact_sampling_method = csm)
+            for x in vcat(cs, [yr]); GEMS.add!(scntnr, x); end
+            GEMS.build_pools!(scntnr)
+            pop = Population(inds)
+            for (k, c) in enumerate(cs), mem in individuals(c)
+                assign_settings!(pop, mem, SchoolClass => k; scale = scale(id(mem), k))
+            end
+            assign_member_indices!(pop, scntnr)
+            GEMS.repack_dirty_pools!(scntnr)
+            frame = GEMS.living_members(yr, scntnr)
+            return scntnr, activity_plans(pop), inds, cs, yr, frame
+        end
+        frame_pos(frame, ind) = findfirst(m -> m === ind, frame)
+
+        # a closed class drains its members, and halves members of both classes at 0.5 in each
+        scntnr, splans, inds, cs, yr, frame = school((j, k) -> j in (5, 6) ? 0.5 : 1.0)
+        close!(cs[2])
+        host = frame_pos(frame, inds[1])
+        m = mean_contacts(() -> spread(yr, splans, scntnr, frame, host, GEMS._scale_bound(yr), rng), frame, n)
+        open_rate = r / (length(frame) - 1)
+        expected = [mem === inds[1] ? 0.0 : id(mem) in (5, 6) ? open_rate / 2 : id(mem) <= 4 ? open_rate : 0.0 for mem in frame]
+        @test all(agrees.(m, expected, n))
+        # replay ignores closures, so it gives the rates with every class open
+        past = mean_contacts(frame, n) do
+            GEMS._draw_past_contacts_at!(Individual[], Individual[], contact_sampling_method(yr), yr, host, frame, Int16(1),
+                rng, splans, scntnr, GEMS._membership_scale(splans, inds[1], yr, scntnr), GEMS._scale_bound(yr))
+        end
+        @test all(agrees.(past, [mem === inds[1] ? 0.0 : open_rate for mem in frame], n))
+
+        # member 5 above 1 in the class that closes: always present, and met at its scale in the open class
+        scntnr, splans, inds, cs, yr, frame = school((j, k) -> j == 5 && k == 1 ? 1.5 : 1.0)
+        host = frame_pos(frame, inds[10])
+        sampled() = mean_contacts(() -> spread(yr, splans, scntnr, frame, host, GEMS._scale_bound(yr), rng), frame, n)
+        @test agrees(sampled()[frame_pos(frame, inds[5])], 1.5 * open_rate, n)
+        close!(cs[1])
+        m = sampled()
+        @test agrees(m[frame_pos(frame, inds[5])], open_rate, n) && all(m[frame_pos(frame, inds[j])] == 0 for j in 1:4)
+
+        # every scale 1 and a closed class: the same contacts and random numbers as drawing, then thinning
+        for csm in (ContactparameterSampling(r), age_based())
+            scntnr, splans, inds, cs, yr, frame = school((j, k) -> 1.0; csm = csm, ages = repeat([5, 35], 5))
+            close!(cs[2])
+            bound = GEMS._scale_bound(yr)
+            same = true
+            for (pos, host) in enumerate(frame), seed in 1:20
+                s_host = GEMS._membership_scale(splans, host, yr, scntnr)
+                s_host > 0 || continue
+                r1 = Xoshiro(seed)
+                r2 = copy(r1)
+                walked = spread(yr, splans, scntnr, frame, pos, bound, r1)
+                rate = GEMS._visit_rate(contact_rate(csm, yr, pos, frame, Int16(1)), s_host, bound, 1.0f0)
+                thinned = sample_k_contacts!(Individual[], csm, yr, pos, frame, Int16(1), gems_rand(r2, Poisson(rate)), r2)
+                GEMS._thin_by_scale!(thinned, bound, splans, yr, scntnr, r2)
+                same &= walked == thinned && r1 == r2
+            end
+            @test same
+        end
+
+        # RandomSampling: each call an attempt among those present, at rate 1 per call
+        for (s, host, bound) in (([1, 1, 0.1], 1, 1), ([0.5, 1, 0.25, 0.8, 2.0], 5, 2))
+            hh, plans, p = household(s, r; csm = RandomSampling())
+            m_host = mean_contacts(() -> spread(hh, plans, cntnr, p, host, bound, rng), p, n)
+            @test all(agrees.(m_host, model_rates(s, host, 1.0), n))
+        end
+        s = [1.0; fill(0.05, 40)]
+        hh, plans, p = household(s, r; csm = RandomSampling())
+        @test agrees(sum(mean_contacts(() -> spread(hh, plans, cntnr, p, 1, 1, rng), p, n_long)), sum(model_rates(s, 1, 1.0)),
+            n_long)
+        # presence is drawn per attempt, not per visit: a host at 2 meets a grandchild at 0.1 in each of its 4
+        # attempts with 0.1 * 1/2 * 1/2 (present, picked, kept), independently; per visit it would be 1/40 of the time
+        hh, plans, p = household([2.0, 1.0, 0.1], r; csm = RandomSampling())
+        twice = count(_ -> count(c -> c === p[3], spread(hh, plans, cntnr, p, 1, 2, rng)) >= 2, 1:n_long) / n_long
+        q = 0.025
+        expected = 1 - (1 - q)^4 - 4q * (1 - q)^3
+        @test abs(twice - expected) < 4 * sqrt(expected * (1 - expected) / n_long)
+        # a sampler without contact rate or traits keeps the old formula: everyone counts in the group size
+        hh, plans, p = household([1, 1, 0.1], r; csm = PlainTestSampler(RandomSampling()))
+        @test all(agrees.(mean_contacts(() -> spread(hh, plans, cntnr, p, 1, 1, rng), p, n), [0, 0.5, stored(0.1) / 2], n))
+        # it warns once that absent members cost those present their contacts, with or without replacement
+        for replace in (true, false)
+            GEMS._ABSENT_DRAWN_WARNED[] = false
+            @test_logs (:warn, r"can't draw among the members present") match_mode = :any begin
+                for _ in 1:200; spread(hh, plans, cntnr, p, 1, 1, rng; replace = replace); end
+            end
+            @test_logs min_level = Logging.Warn begin
+                for _ in 1:200; spread(hh, plans, cntnr, p, 1, 1, rng; replace = replace); end
+            end
+        end
+        # but not while everyone is present, nor for samplers that draw among those present
+        GEMS._ABSENT_DRAWN_WARNED[] = false
+        hh1, plans1, p1 = household([1, 1, 1], r; csm = PlainTestSampler(RandomSampling()))
+        for replace in (true, false), _ in 1:200
+            spread(hh1, plans1, cntnr, p1, 1, 1, rng; replace = replace)
+        end
+        for (csm, replace) in ((ContactparameterSampling(Float64(r)), false), (RandomSampling(), false), (RandomSampling(), true)),
+                _ in 1:200
+            spread(hh, plans, cntnr, p, 1, 1, rng; csm = csm, replace = replace)
+        end
+        @test !GEMS._ABSENT_DRAWN_WARNED[]
+
+        # without replacement: E[min(K, 1+X)/(1+X)] for the sampler's count K (`k_dist` over 0, 1, …) and X the
+        # number of `ps` present, the chance a member is walked
+        function walk_share(k_dist, ps)
+            dist = [1.0]
+            for p in ps
+                dist = [dist; 0.0] .* (1 - p) .+ [0.0; dist] .* p
+            end
+            return sum(k_dist[k + 1] * dist[x + 1] * min(k, 1 + x) / (1 + x) for k in 0:(length(k_dist) - 1), x in 0:(length(dist) - 1))
+        end
+        # ContactparameterSampling's count without replacement: Poisson(cp), at most the `m` others
+        capped_poisson(cp, m) = [[pdf(Poisson(cp), k) for k in 0:(m - 1)]; ccdf(Poisson(cp), m - 1)]
+        # the chance host `i` meets each member in one tick, while no member's merged weight caps
+        function walk_rates(s, i, k_dist, s_host_thin)
+            q = stored.(s)
+            return [j == i ? 0.0 : s_host_thin * q[j] * walk_share(k_dist, [min(q[l], 1.0) for l in eachindex(q) if l != i && l != j])
+                    for j in eachindex(q)]
+        end
+        s = [1, 0.5, 0.3, 1, 0.8]
+        for (csm, k_dist) in ((ContactparameterSampling(3.0), capped_poisson(3.0, 4)), (RandomSampling(), [0.0, 1.0]))
+            hh, plans, p = household(s, r; csm = csm)
+            # one call (r <= 1, thinned), and two calls merged (r = 2)
+            for (bound, thin) in ((1, 0.5f0), (2, 1.0f0))
+                m_host = mean_contacts(() -> spread(hh, plans, cntnr, p, 1, bound, rng; replace = false, thin = thin), p, n)
+                @test all(agrees.(m_host, walk_rates(s, 1, k_dist, thin), n))
+            end
+            calls = [spread(hh, plans, cntnr, p, 1, 1, rng; replace = false) for _ in 1:2_000]
+            @test all(cs -> allunique(cs) && all(c -> c !== p[1], cs), calls)
+        end
+        # long walks list the members left: 39 others present one time in 20
+        s = [1.0; fill(0.05, 39)]
+        hh, plans, p = household(s, r; csm = ContactparameterSampling(3.0))
+        m_host = mean_contacts(() -> spread(hh, plans, cntnr, p, 1, 1, rng; replace = false), p, n)
+        @test all(agrees.(m_host, walk_rates(s, 1, capped_poisson(3.0, 39), 1.0), n))
+        # beyond s_host * s_c = 1 a member's merged weight caps: 4 calls, each walking it with q, kept with m * s_c / 2
+        s = [2.0, 0.8, 1.0, 0.3]
+        hh, plans, p = household(s, r; csm = ContactparameterSampling(2.0))
+        m_host = mean_contacts(() -> spread(hh, plans, cntnr, p, 1, 2, rng; replace = false), p, n)
+        for j in 2:4
+            q_j = walk_share(capped_poisson(2.0, 3), [min(stored(s[l]), 1.0) for l in 2:4 if l != j])
+            capped = sum(pdf(Binomial(4, q_j), m) * min(1.0, m * stored(s[j]) / 2) for m in 0:4)
+            @test agrees(m_host[j], capped, n)
+        end
+
+        # every scale 1: the same contacts and random numbers as the old paths, with replacement (RandomSampling,
+        # `thin < 1`, a closed class) and without (both samplers, one call and merged calls)
+        function same_as_old(s, splans, scntnr, members, csm, replace, bound, thin)
+            same = true
+            for (pos, host) in enumerate(members), seed in 1:10
+                GEMS._membership_scale(splans, host, s, scntnr) > 0 || continue
+                r1 = Xoshiro(seed)
+                r2 = copy(r1)
+                walked = spread(s, splans, scntnr, members, pos, bound, r1; csm = csm, replace = replace, thin = thin)
+                old = spread(s, splans, scntnr, members, pos, bound, r2; csm = PlainTestSampler(csm), replace = replace, thin = thin)
+                same &= walked == old && r1 == r2
+            end
+            return same
+        end
+        scntnr, splans, inds, cs, yr, frame = school((j, k) -> 1.0; csm = RandomSampling())
+        close!(cs[2])
+        @test all(same_as_old(yr, splans, scntnr, frame, RandomSampling(), true, bound, thin) for bound in (1, 2), thin in (1.0f0, 0.3f0))
+        hh, plans, p = household(ones(6), r)
+        @test all(same_as_old(hh, plans, cntnr, p, csm, false, bound, 1.0f0)
+                  for csm in (ContactparameterSampling(r), RandomSampling()), bound in (1, 2))
     end
 
     @testset "Contact survey of one-person settings" begin

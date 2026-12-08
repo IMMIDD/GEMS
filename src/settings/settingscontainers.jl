@@ -24,7 +24,7 @@ mutable struct SettingsContainer
     pools::Dict{DataType, HierarchicalSettingPool}
     # the pool the built settings of a type without containers share, keyed by that type
     flat_pools::Dict{DataType, FlatSettingPool}
-    # per setting type index, at least the `contact_rate_bound` of each setting's method; Inf until scanned
+    # per setting type index, at least the `_ahead_rate_bound` of each setting's method; Inf until scanned
     rate_bounds::Vector{Float64}
     # per setting type index, its rank among this container's types: built-ins by index, then the rest by name
     type_ranks::Vector{UInt8}
@@ -170,11 +170,11 @@ function _raise_rate_bound!(container::SettingsContainer, setting::Setting)
     t = Int(setting_type_index(typeof(setting)))
     b = container.rate_bounds
     length(b) < t && append!(b, fill(Inf, t - length(b)))
-    @inbounds b[t] = max(b[t], contact_rate_bound(contact_sampling_method(setting)))
+    @inbounds b[t] = max(b[t], _ahead_rate_bound(contact_sampling_method(setting)))
     return nothing
 end
 
-# Sets each type's contact rate bound to the largest `contact_rate_bound` among its settings' methods.
+# Sets each type's contact rate bound to the largest `_ahead_rate_bound` among its settings' methods.
 # A type without settings stays Inf, so one added later without `add!` still falls back.
 function _refresh_rate_bounds!(container::SettingsContainer)
     for T in settingtypes(container)
@@ -196,7 +196,7 @@ function _max_rate_bound(stngs::Vector{T}) where {T<:Setting}
         csm = contact_sampling_method(s)
         csm === last_csm && continue
         last_csm = csm
-        bound = max(bound, contact_rate_bound(csm))
+        bound = max(bound, _ahead_rate_bound(csm))
     end
     return bound
 end
@@ -405,46 +405,6 @@ function delete_dangling_ids!(cntnr::SettingsContainer)
     end
 end
 
-
-"""
-    update_setting_column!(setting_vec::Vector, col_data::AbstractVector, renaming_dict, id_data::AbstractVector, ::Type{T}, ::Val{F}) where {T, F}
-
-Internal function barrier to bulk-update setting columns without dynamic dispatch. Passing the concrete type `Type{T}` and field name `Val{F}` ensures the type assertion and `setfield!` operations remain fully type-stable when iterating over the abstract `Vector{Setting}`.
-"""
-function update_setting_column!(
-    setting_vec::Vector,
-    col_data::AbstractVector,
-    renaming_dict,
-    id_data::AbstractVector,
-    ::Type{T},
-    ::Val{F}
-) where {T, F}
-    has_renaming = renaming_dict !== nothing
-    
-    for i in 1:length(id_data)
-        row_id = id_data[i]
-        val = col_data[i]
-        
-        try
-            # Check if ids were reassigned and alter them accordingly
-            if has_renaming
-                # Check if the id is in the dictionary otherwise it might be missing
-                # in the population file and the row will be ignored
-                if haskey(renaming_dict, row_id)
-                    obj = setting_vec[renaming_dict[row_id]]::T 
-                    setfield!(obj, F, convert(fieldtype(T, F), val))
-                end
-            else
-                # Add the value to the setting if the id was not altered
-                obj = setting_vec[row_id]::T
-                setfield!(obj, F, convert(fieldtype(T, F), val))
-            end
-        catch e
-            @warn("Could not set field $F in $T with id $row_id to value $val due to error $e")
-        end
-    end
-end
-
 """
     settings_from_jld2!(jld2file::String, cntnr::SettingsContainer, d::Dict= Dict())
 
@@ -534,9 +494,8 @@ function _add_jld2_settings!(settings::Dict, cntnr::SettingsContainer, d::Dict)
 
             # Add the container settings from the dataframe, without its state columns
             state_cols = intersect(names(df), string.(collect(_SETTINGS_FILE_STATE_FIELDS)))
-            for nt in Tables.namedtupleiterator(select(df, Not(state_cols); copycols = false))
-                push!(setting_vec, settingtype(; contact_sampling_method = default_sampling, nt...))
-            end
+            _add_container_settings!(setting_vec, Tables.columntable(select(df, Not(state_cols); copycols = false)),
+                settingtype, default_sampling)
 
             # Sort the vector of settings by ID
             sort!(setting_vec, by = x -> x.id)
@@ -557,4 +516,58 @@ function _add_jld2_settings!(settings::Dict, cntnr::SettingsContainer, d::Dict)
 
     # Delete all ids that are out of bounds and set them to the default setting id
     delete_dangling_ids!(cntnr)
+end
+
+"""
+    update_setting_column!(setting_vec::Vector, col_data::AbstractVector, renaming_dict, id_data::AbstractVector, ::Type{T}, ::Val{F}) where {T, F}
+
+Internal function barrier to bulk-update setting columns without dynamic dispatch. Passing the concrete type `Type{T}` and field name `Val{F}` ensures the type assertion and `setfield!` operations remain fully type-stable when iterating over the abstract `Vector{Setting}`.
+"""
+function update_setting_column!(
+    setting_vec::Vector,
+    col_data::AbstractVector,
+    renaming_dict,
+    id_data::AbstractVector,
+    ::Type{T},
+    ::Val{F}
+) where {T, F}
+    has_renaming = renaming_dict !== nothing
+    
+    # rows name distinct settings, so they are set in parallel
+    Threads.@threads for i in 1:length(id_data)
+        row_id = id_data[i]
+        val = col_data[i]
+        
+        try
+            # Check if ids were reassigned and alter them accordingly
+            if has_renaming
+                # Check if the id is in the dictionary otherwise it might be missing
+                # in the population file and the row will be ignored
+                if haskey(renaming_dict, row_id)
+                    obj = setting_vec[renaming_dict[row_id]]::T 
+                    setfield!(obj, F, convert(fieldtype(T, F), val))
+                end
+            else
+                # Add the value to the setting if the id was not altered
+                obj = setting_vec[row_id]::T
+                setfield!(obj, F, convert(fieldtype(T, F), val))
+            end
+        catch e
+            @warn("Could not set field $F in $T with id $row_id to value $val due to error $e")
+        end
+    end
+end
+
+# A barrier over `T`: builds one `T` per row of `cols` in parallel and appends them to `setting_vec` in row order.
+function _add_container_settings!(setting_vec::Vector, cols::NamedTuple, ::Type{T}, contact_sampling_method) where {T}
+    n0 = length(setting_vec)
+    resize!(setting_vec, n0 + length(first(cols)))
+    try
+        Threads.@threads for i in eachindex(first(cols))
+            setting_vec[n0 + i] = T(; contact_sampling_method = contact_sampling_method, map(c -> c[i], cols)...)
+        end
+    catch e
+        throw(_thread_exception(e))
+    end
+    return setting_vec
 end

@@ -125,7 +125,7 @@ function _spread_in!(setting::Setting, frame_pos::Int, ind::Individual, sim::Sim
     contacts = sim.scratch_buffers.contact[Threads.threadid()]
     _with_sampling_method(setting.contact_sampling_method) do csm
         sample_scaled_contacts!(contacts, sim.scratch_buffers.draw[Threads.threadid()], csm, setting, frame_pos,
-            living_members(setting, cntnr), current_tick, true, rng(sim), plans, cntnr,
+            living_members(setting, cntnr), current_tick, rng(sim), plans, cntnr,
             s_host, _scale_bound(setting); thin = thin, drawn = drawn)
     end
 
