@@ -1635,6 +1635,8 @@ end
         cntnr = SettingsContainer()
         # a household of members with scales `s` and ages `ages`, sampled with `csm`
         function household(s, r; csm = ContactparameterSampling(Float64(r)), ages = fill(30, length(s)))
+            # local, or the testset's own `plans`, `inds` and `hh` would be reassigned
+            local plans, inds, hh
             plans = ActivityPlanStore()
             inds = [Individual(id = Int32(j), age = ages[j], sex = 1) for j in eachindex(s)]
             for j in eachindex(s)
@@ -1766,6 +1768,8 @@ end
 
         # a year of two classes; members 5 and 6 are in both, at scales `scale(id, class)`
         function school(scale; csm = ContactparameterSampling(r), ages = fill(30, 10))
+            # local, or the testset's variables of these names would be reassigned
+            local scntnr, inds, cs, yr, pop, frame
             scntnr = SettingsContainer()
             add_types!(scntnr, [SchoolClass, SchoolYear])
             inds = [Individual(id = Int32(j), age = ages[j], sex = 1) for j in 1:10]
