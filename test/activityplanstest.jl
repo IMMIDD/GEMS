@@ -1496,7 +1496,7 @@ end
         assign_member_indices!(pop, cntnr)
         plans = activity_plans(pop)
 
-        # the scale keep, and the unique keep with thin = 1, decide and draw exactly as the unthinned keep
+        # the scale keep, and the unique keep with thin = 1 against `bound / w`, decide and draw exactly as the unthinned keep
         function unthinned_keep(c, f, bound, s, rng)
             p = f * GEMS._membership_scale(plans, c, s, cntnr) / bound
             return p >= 1 || gems_rand(rng) < p
@@ -1510,7 +1510,8 @@ end
                 bound > 0 || continue
                 same &= GEMS._keep_contact(c, bound, plans, s, cntnr, r1) == unthinned_keep(c, 1.0f0, bound, s, r2)
                 for w in Float32[0.2, 1, 1.5, 3]
-                    same &= GEMS._keep_unique_contact(c, w, 1.0f0, bound, plans, s, cntnr, r1) == unthinned_keep(c, w, bound, s, r2)
+                    same &= GEMS._keep_unique_contact(c, w, 1.0f0, bound, plans, s, cntnr, r1, false) ==
+                        unthinned_keep(c, 1.0f0, bound / w, s, r2)
                 end
             end
         end

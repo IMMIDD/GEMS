@@ -220,12 +220,12 @@ end
 ###   present (`_sample_repeated_scaled!`)
 ### - without replacement: a uniform subset walks on to those present (`_walk_to_present!`), calls merged so a
 ###   contact is met once (`_sample_unique_scaled!`)
-### Tracing replay samples the same way, with a keep that ignores closures and `can_be_contacted`.
+### Tracing replay samples the same way with `ignore_closures`, which also skips `can_be_contacted`.
 ###
 
 """
     sample_scaled_contacts!(contacts, draws, csm, setting, idx, members, tick, rng, plans, cntnr,
-        s_host, scale_bound; thin = 1.0f0, drawn = DEFAULT_CONTACT_DRAW, keep = _keep_contact)
+        s_host, scale_bound; thin = 1.0f0, drawn = DEFAULT_CONTACT_DRAW, ignore_closures = false)
 
 Samples the host's contacts in `setting` into `contacts`, scaled by the host's and each contact's
 scale there. Draws nothing extra while every scale involved is 1. `with_replacement(csm)` and
@@ -248,14 +248,13 @@ scale there. Draws nothing extra while every scale involved is 1. `with_replacem
 - `thin::Float32`: Probability to keep each contact, on top of its scales
 - `drawn::_ContactDraw`: Contacts drawn before the visit, which are thinned to the visit's rate.
   Drawing any ahead needs a method with `contact_rate`, see `_has_contact_rate`
-- `keep`: Decides each contact against the bound: `_keep_contact`, or `_keep_past_contact` for tracing. Merged
-  calls without replacement always keep with `_keep_unique_contact`
+- `ignore_closures::Bool`: Keeps contacts whatever today's closures and `can_be_contacted` say, for tracing replay
 """
 function sample_scaled_contacts!(contacts::Vector{Individual}, draws::Vector{Individual},
         csm::ContactSamplingMethod, setting::Setting, idx::Int, members::AbstractVector{Individual},
         tick::Int16, rng::Xoshiro, plans::ActivityPlanStore, cntnr::SettingsContainer,
         s_host::Float32, scale_bound::Float32; thin::Float32 = 1.0f0,
-        drawn::_ContactDraw = DEFAULT_CONTACT_DRAW, keep::K = _keep_contact) where {K}
+        drawn::_ContactDraw = DEFAULT_CONTACT_DRAW, ignore_closures::Bool = false)
     r = s_host * scale_bound
     empty!(contacts)
     # a lone member could only meet itself
@@ -266,7 +265,7 @@ function sample_scaled_contacts!(contacts::Vector{Individual}, draws::Vector{Ind
         rate = _visit_rate(contact_rate(csm, setting, idx, members, tick), s_host, scale_bound, thin)
         k = _drawn_ahead(drawn) ? _thinned_count(drawn.n, rate / drawn.rate_bound, rng) : gems_rand(rng, Poisson(rate))
         sample_k_contacts!(empty!(draws), csm, setting, idx, members, tick, k, rng)
-        return _sample_present!(contacts, draws, csm, setting, idx, members, tick, k, rng, plans, cntnr, scale_bound, keep)
+        return _sample_present!(contacts, draws, csm, setting, idx, members, tick, k, rng, plans, cntnr, scale_bound, ignore_closures)
     end
     # only a method with `contact_rate` can have contacts drawn ahead
     _drawn_ahead(drawn) && error("contacts were drawn before the visit for a $(typeof(csm)), which has no `contact_rate`; " *
@@ -275,16 +274,16 @@ function sample_scaled_contacts!(contacts::Vector{Individual}, draws::Vector{Ind
     if with_replacement(csm)
         # `r` calls, each thinned
         return _sample_repeated_scaled!(contacts, draws, csm, setting, idx, members, tick, rng, plans, cntnr, r,
-            scale_bound, thin, keep)
+            scale_bound, thin, ignore_closures)
     elseif r <= 1
         # one call, thinned by `r * thin`, then by each contact's scale
         _sample_unique_call!(contacts, csm, setting, idx, members, tick, rng, plans, cntnr)
         _thin_uniformly!(contacts, r * thin, rng)
-        return _thin_by_scale!(contacts, scale_bound, plans, setting, cntnr, rng, keep)
+        return _thin_by_scale!(contacts, scale_bound, plans, setting, cntnr, rng, ignore_closures)
     else
         # several calls, merged so each contact is met once
         return _sample_unique_scaled!(contacts, draws, csm, setting, idx, members, tick, rng, plans, cntnr, r,
-            scale_bound, thin, oversampling(csm))
+            scale_bound, thin, oversampling(csm), ignore_closures)
     end
 end
 
@@ -302,20 +301,20 @@ end
 end
 
 # `k` contacts, each a member among those present (`_draw_present!`), from the candidates at the front of
-# `draws`. A pick's presence is already drawn, so `keep` keeps it against the bound times its presence.
+# `draws`. A pick's presence is already drawn, so it is kept against the bound times its presence.
 @inline function _sample_present!(contacts::Vector{Individual}, draws::Vector{Individual}, csm::ContactSamplingMethod,
         setting::Setting, idx::Int, members::AbstractVector{Individual}, tick::Int16, k::Int, rng::Xoshiro,
-        plans::ActivityPlanStore, cntnr::SettingsContainer, scale_bound::Float32, keep::K) where {K}
+        plans::ActivityPlanStore, cntnr::SettingsContainer, scale_bound::Float32, ignore_closures::Bool)
     for attempt in 1:k
         # a first candidate of presence 1 is the pick, as `_draw_present!` would return it
         if !isempty(draws) && _presence(plans, first(draws), setting, cntnr) >= 1
             c = popfirst!(draws)
-            keep(c, scale_bound, plans, setting, cntnr, rng) && push!(contacts, c)
+            _keep_contact(c, scale_bound, plans, setting, cntnr, rng, ignore_closures) && push!(contacts, c)
             continue
         end
         p = _draw_present!(contacts, draws, csm, setting, idx, members, tick, k - attempt + 1, rng, plans, cntnr)
         p > 0 || continue
-        keep(contacts[end], scale_bound * p, plans, setting, cntnr, rng) || pop!(contacts)
+        _keep_contact(contacts[end], scale_bound * p, plans, setting, cntnr, rng, ignore_closures) || pop!(contacts)
     end
     return contacts
 end
@@ -377,7 +376,7 @@ end
 @inline function _sample_repeated_scaled!(contacts::Vector{Individual}, draws::Vector{Individual},
         csm::ContactSamplingMethod, setting::Setting, idx::Int, members::AbstractVector{Individual},
         tick::Int16, rng::Xoshiro, plans::ActivityPlanStore, cntnr::SettingsContainer,
-        r::Float32, scale_bound::Float32, thin::Float32, keep::K) where {K}
+        r::Float32, scale_bound::Float32, thin::Float32, ignore_closures::Bool)
     calls = floor(Int, r)
     frac = r - calls
     # samplers fill their buffer from the start, so each call draws into `draws`
@@ -387,9 +386,9 @@ end
         _sample_thinned!(draws, csm, setting, idx, members, tick, f * thin, rng)
         if _draws_independently(csm)
             _sample_present!(contacts, draws, csm, setting, idx, members, tick, length(draws), rng, plans, cntnr,
-                scale_bound, keep)
+                scale_bound, ignore_closures)
         else
-            append!(contacts, _thin_by_scale!(draws, scale_bound, plans, setting, cntnr, rng, keep))
+            append!(contacts, _thin_by_scale!(draws, scale_bound, plans, setting, cntnr, rng, ignore_closures))
         end
     end
     return contacts
@@ -472,7 +471,7 @@ end
 function _sample_unique_scaled!(contacts::Vector{Individual}, draws::Vector{Individual},
         csm::ContactSamplingMethod, setting::Setting, idx::Int, members::AbstractVector{Individual},
         tick::Int16, rng::Xoshiro, plans::ActivityPlanStore, cntnr::SettingsContainer,
-        r::Float32, scale_bound::Float32, thin::Float32, oversample::Float32)
+        r::Float32, scale_bound::Float32, thin::Float32, oversample::Float32, ignore_closures::Bool)
     total = r * oversample
     calls = floor(Int, total)
     frac = total - calls
@@ -508,7 +507,7 @@ function _sample_unique_scaled!(contacts::Vector{Individual}, draws::Vector{Indi
             w += frac * unit
             j += 1
         end
-        _keep_unique_contact(c, w, thin, scale_bound, plans, setting, cntnr, rng) && (contacts[kept += 1] = c)
+        _keep_unique_contact(c, w, thin, scale_bound, plans, setting, cntnr, rng, ignore_closures) && (contacts[kept += 1] = c)
         i += 1
     end
     resize!(contacts, kept)
@@ -516,7 +515,7 @@ function _sample_unique_scaled!(contacts::Vector{Individual}, draws::Vector{Indi
         draws[unmatched += 1] = draws[k]
     end
     for k in 1:unmatched
-        _keep_unique_contact(draws[k], frac * unit, thin, scale_bound, plans, setting, cntnr, rng) && push!(contacts, draws[k])
+        _keep_unique_contact(draws[k], frac * unit, thin, scale_bound, plans, setting, cntnr, rng, ignore_closures) && push!(contacts, draws[k])
     end
     return contacts
 end
@@ -531,38 +530,29 @@ function _thin_uniformly!(indivs::Vector{Individual}, p::Float32, rng::Xoshiro)
     return resize!(indivs, kept)
 end
 
-# Keeps each of `contacts` with `keep` (`_keep_contact` by default), compacting them in place
+# Keeps each of `contacts` with `_keep_contact`, compacting them in place
 @inline function _thin_by_scale!(contacts::Vector{Individual}, scale_bound::Float32,
-        plans::ActivityPlanStore, setting::Setting, cntnr::SettingsContainer, rng::Xoshiro, keep::K = _keep_contact) where {K}
+        plans::ActivityPlanStore, setting::Setting, cntnr::SettingsContainer, rng::Xoshiro, ignore_closures::Bool = false)
     kept = 0
     for c in contacts
-        keep(c, scale_bound, plans, setting, cntnr, rng) && (contacts[kept += 1] = c)
+        _keep_contact(c, scale_bound, plans, setting, cntnr, rng, ignore_closures) && (contacts[kept += 1] = c)
     end
     return resize!(contacts, kept)
 end
 
-# Keeps a drawn contact with its scale over `scale_bound`, if it can be contacted here
-@inline function _keep_contact(c::Individual, scale_bound::Float32,
-        plans::ActivityPlanStore, setting::Setting, cntnr::SettingsContainer, rng::Xoshiro)
-    p = _membership_scale(plans, c, setting, cntnr) / scale_bound
+# Keeps a drawn contact with its scale over `scale_bound`, if it can be contacted here; with `ignore_closures`,
+# whatever today's closures and `can_be_contacted` say
+@inline function _keep_contact(c::Individual, scale_bound::Float32, plans::ActivityPlanStore, setting::Setting,
+        cntnr::SettingsContainer, rng::Xoshiro, ignore_closures::Bool = false)
+    p = _membership_scale(plans, c, setting, cntnr; ignore_closures = ignore_closures) / scale_bound
     kept = p >= 1 || gems_rand(rng) < p
-    return kept && can_be_contacted(c, setting)
+    return kept && (ignore_closures || can_be_contacted(c, setting))
 end
 
-# As `_keep_contact`, without closures or `can_be_contacted`: keeps a re-drawn contact with its scale over `scale_bound`
-@inline function _keep_past_contact(c::Individual, scale_bound::Float32,
-        plans::ActivityPlanStore, setting::Setting, cntnr::SettingsContainer, rng::Xoshiro)
-    p = _membership_scale(plans, c, setting, cntnr; ignore_closures = true) / scale_bound
-    return p >= 1 || gems_rand(rng) < p
-end
-
-# Keeps a contact drawn without replacement with `thin` times its capped keep probability
-@inline function _keep_unique_contact(c::Individual, w::Float32, thin::Float32, scale_bound::Float32,
-        plans::ActivityPlanStore, setting::Setting, cntnr::SettingsContainer, rng::Xoshiro)
-    p = w * _membership_scale(plans, c, setting, cntnr) / scale_bound
-    kept = p >= 1 ? (thin >= 1 || gems_rand(rng) < thin) : gems_rand(rng) < p * thin
-    return kept && can_be_contacted(c, setting)
-end
+# Keeps a contact of merged weight `w` with probability `thin`, then with `_keep_contact` against `scale_bound / w`
+@inline _keep_unique_contact(c::Individual, w::Float32, thin::Float32, scale_bound::Float32, plans::ActivityPlanStore,
+        setting::Setting, cntnr::SettingsContainer, rng::Xoshiro, ignore_closures::Bool) =
+    (thin >= 1 || gems_rand(rng) < thin) && _keep_contact(c, scale_bound / w, plans, setting, cntnr, rng, ignore_closures)
 
 # The chance that `c` is present: its scale with closures ignored, up to 1
 @inline _presence(plans::ActivityPlanStore, c::Individual, setting::Setting, cntnr::SettingsContainer) =
@@ -708,7 +698,7 @@ _draw_past_contacts_at!(contacts::Vector{Individual}, draws::Vector{Individual},
         s::Setting, pos::Int, members::AbstractVector{Individual}, t::Int16, rng::Xoshiro, plans::ActivityPlanStore,
         cntnr::SettingsContainer, s_host::Float32, scale_bound::Float32) =
     sample_scaled_contacts!(contacts, draws, csm, s, pos, members, t, rng, plans, cntnr, s_host, scale_bound;
-        keep = _keep_past_contact)
+        ignore_closures = true)
 
 
 ###

@@ -485,7 +485,8 @@ end
         GEMS._sample_past_contacts(ind, sim, DataType[types...], Int16(from), Int16(to), filter)
 
     @testset "draws what transmission draws while nothing is closed" begin
-        for csm in (ContactparameterSampling(2.0), RandomSampling(), age_based())
+        for csm in (ContactparameterSampling(2.0), RandomSampling(), age_based(), ContactparameterSampling(2.0, false),
+                RandomSampling(replace = false))
             sim, cntnr, plans, pop, inds, cs, yr = scaled_school(csm)
             same_draws = true
             same_rng = true
@@ -562,6 +563,13 @@ end
         # read while the pool waits for its repack, as during events after a death or closure
         @test Int32(2) in keys(trace(inds[1], sim, [SchoolClass]; to = 200))
         @test Int32(2) in keys(trace(inds[1], sim, [SchoolYear]; to = 200))
+
+        # also when a host's calls without replacement merge: member 6 has scale 1.5, and the class's bound is at least that
+        sim, cntnr, plans, pop, inds, cs, yr = scaled_school(ContactparameterSampling(5.0, false))
+        close!(cs[1])
+        GEMS.quarantined!(inds[2], true)
+        GEMS.home_quarantine!(inds[2])
+        @test Int32(2) in keys(trace(inds[6], sim, [SchoolClass]; to = 200))
     end
 
     @testset "the dead" begin
