@@ -71,6 +71,21 @@
             @test all(contact.id != i.id for contact in contacts)
             @test length(unique([contact.id for contact in contacts])) == length(contacts)
         end
+
+        # replace defaults to true and is settable via constructors and config parameters
+        @test GEMS.with_replacement(cps)
+        @test !GEMS.with_replacement(ContactparameterSampling(2, false))
+        @test !GEMS.with_replacement(ContactparameterSampling(contactparameter = 2.0, replace = false))
+        csm = create_contact_sampling_method(Dict("type" => "ContactparameterSampling",
+            "parameters" => Dict("contactparameter" => 2, "replace" => false)))
+        @test csm isa ContactparameterSampling && !GEMS.with_replacement(csm)
+        @test GEMS.with_replacement(RandomSampling())
+
+        # an omitted replace keyword follows the method's field
+        no_repl = ContactparameterSampling(50, false)
+        contacts = sample_contacts(no_repl, h, i_index, individuals(h), GEMS.DEFAULT_TICK, rng = Xoshiro(1))
+        @test length(contacts) <= length(indis) - 1
+        @test length(unique(c.id for c in contacts)) == length(contacts)
     end
 
     @testset "AgeBasedContactSampling" begin
@@ -128,6 +143,12 @@
             @test all(c -> c.id != i.id, contacts)
             @test length(unique(c.id for c in contacts)) == length(contacts)
         end
+
+        # replace defaults to true and is settable via both constructors
+        @test GEMS.with_replacement(abcs1)
+        @test !GEMS.with_replacement(AgeBasedContactSampling(1.0, 10, ContactMatrix{Float64}(m, 10, 100), Float64[], false))
+        @test !GEMS.with_replacement(AgeBasedContactSampling(contactparameter = 1.0, interval = 5,
+            contact_matrix_file = BASE_FOLDER * "/test/testdata/contact_matrix.txt", replace = false))
 
     end
 

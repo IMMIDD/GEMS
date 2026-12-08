@@ -445,7 +445,7 @@ function _process_infections!(p_buffer, c_buffer, csm, setting, sim)
             num_infected += 1
             if can_infect(ind, setting, current_tick)
                 empty!(c_buffer)
-                sample_contacts!(c_buffer, csm, setting, ind_index, p_buffer, current_tick, true, current_rng)
+                sample_contacts!(c_buffer, csm, setting, ind_index, p_buffer, current_tick, with_replacement(csm), current_rng)
 
                 # spread each active, shedding pathogen (cache then overflow); the iterator
                 # only resolves the shard registry if the individual has overflow infections

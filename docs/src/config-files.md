@@ -542,3 +542,4 @@ Defines the routine which is used to generate contacts between individuals in a 
 ```
 The `type` argument specifies the `ContactSamplingMethod` that conditions the dispatching to the respective `sample_contacts!(...)` function when running GEMS.
 The subsequent `[.parameters]` section holds the arguments that the GEMS engine will pass to the `ContactSamplingMethod` struct upon initialization.
+`ContactparameterSampling` and `AgeBasedContactSampling` also take `replace = false` to draw each contact at most once per individual and tick (default `true`).

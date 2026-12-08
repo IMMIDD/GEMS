@@ -30,8 +30,8 @@ function assign_values_to_parameters!(sim; x, arg)
             
             if instances isa AbstractVector && eltype(instances) <: Setting
                 if !isempty(instances)
-                    csm_type = typeof(first(instances).contact_sampling_method)
-                    new_csm  = csm_type(value)
+                    old_csm = first(instances).contact_sampling_method
+                    new_csm = old_csm isa ContactparameterSampling ? ContactparameterSampling(value, old_csm.replace) : typeof(old_csm)(value)
                     # assign rate to all settings of specified type
                     for s in instances
                         contact_sampling_method!(s, new_csm)

@@ -253,7 +253,7 @@ end
         individual_index::Int, 
         present_inds::Vector{Individual}, 
         tick::Int16; 
-        replace::Bool = true, 
+        replace::Bool = with_replacement(csm), 
         rng::Xoshiro = Xoshiro()
     )
 
@@ -265,7 +265,7 @@ function sample_contacts(
     individual_index::Int, 
     present_inds::Vector{Individual}, 
     tick::Int16; 
-    replace::Bool = true, 
+    replace::Bool = with_replacement(csm), 
     rng::Xoshiro = Xoshiro()
 )
     indivs = Vector{Individual}()
@@ -321,7 +321,7 @@ function _sample_past_contacts_in!(last_contact::Dict{Int32, Int16}, buf::Vector
     for t in start_tick:end_tick
         contact_filter(s, t) || continue
         empty!(buf)
-        sample_contacts!(buf, csm, s, pos, members, t, true, rng(sim))
+        sample_contacts!(buf, csm, s, pos, members, t, with_replacement(csm), rng(sim))
         for c in buf
             dead(c) && continue
             last_contact[id(c)] = max(get(last_contact, id(c), t), t)

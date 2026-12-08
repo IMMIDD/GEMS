@@ -93,7 +93,7 @@ function contact_samples(simulation::Simulation, settingtype::Type{T}, include_n
             ind = present_inds[ind_index]
 
             empty!(contacts)
-            sample_contacts!(contacts, s.contact_sampling_method, s, ind_index, present_inds, tick(simulation), true, survey_rng)
+            sample_contacts!(contacts, s.contact_sampling_method, s, ind_index, present_inds, tick(simulation), with_replacement(s.contact_sampling_method), survey_rng)
 
             if length(contacts) > 0
                 for contact in contacts
