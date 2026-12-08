@@ -38,6 +38,7 @@ function _cum_disease_progressions_subplot(df, uticks; plotargs...)
         linecolor = :match,
         label = ["Latent" "Pre-Symptomatic" "Symptomatic" "Asymptomatic"],
         fontfamily="Times Roman",
+        legendfontsize = 6,
         dpi = 300;
         plotargs...)
 end

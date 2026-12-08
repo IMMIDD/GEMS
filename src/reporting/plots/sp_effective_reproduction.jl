@@ -60,7 +60,7 @@ function generate(plt::EffectiveReproduction, rd::ResultData; pathogen = nothing
     eff_r, pids, pnames, colors = _pathogen_setup(effectiveR(rd), rd, pathogen)
     multi = length(pids) > 1
 
-    plot_eff_R = plot(xlabel=upper_ticks * "s", ylabel="Effective R", reuse = false, dpi=300, fontfamily = "Times Roman")
+    plot_eff_R = plot(xlabel=upper_ticks * "s", ylabel="Effective R", reuse = false, dpi=300, fontfamily = "Times Roman", legend = :outertop, legendfontsize = 5)
 
     for pid in pids
         sub = filter(row -> row.pathogen_id == pid, eff_r)
@@ -106,7 +106,7 @@ function generate(plt::EffectiveReproduction, rds::Vector{ResultData}; pathogen 
     uticks = rds[1] |> tick_unit
     upper_ticks = uticks |> uppercasefirst
 
-    p = plot(xlabel=upper_ticks, ylabel="(7-$uticks Rolling) Effective R", dpi=300, fontfamily = "Times Roman")
+    p = plot(xlabel=upper_ticks, ylabel="(7-$uticks Rolling) Effective R", dpi=300, fontfamily = "Times Roman", legend = :outertop, legendfontsize = 5)
 
     pid_filter = _resolve_pathogen_id(rds[1], pathogen)
     pids = sort(unique(vcat([unique(effectiveR(rd).pathogen_id) for rd in rds]...)))
@@ -143,7 +143,7 @@ end
 
 function generate(plt::EffectiveReproduction, bd::BatchData; pathogen = nothing, plotargs...)
     uticks = get(sim_data(bd), "tick_unit", "tick")
-    p = plot(xlabel = uppercasefirst(uticks), ylabel = "(7-$uticks Rolling) Effective R", dpi = 300, fontfamily = "Times Roman")
+    p = plot(xlabel = uppercasefirst(uticks), ylabel = "(7-$uticks Rolling) Effective R", dpi = 300, fontfamily = "Times Roman", legend = :outertop, legendfontsize = 5)
     er = effectiveR(bd)
     pnames = pathogen_names(bd)
     pids = _batch_pids(er, pnames, pathogen)

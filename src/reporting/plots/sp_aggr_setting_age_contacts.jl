@@ -139,6 +139,9 @@ function generate(plt::AggregatedSettingAgeContacts, rd::ResultData;
             aspect_ratio = :equal,
             xlims = (1, length(age_group_labels)),
             ylims = (1, length(age_group_labels)),
+            xrotation = 50,     #new addition rotate x axis labels and 
+            xtickfontsize = 7,
+            size = (900,700),
             legend = length(stypes) > 1 ? false : true
         )
 

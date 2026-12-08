@@ -68,7 +68,7 @@ function generate(plt::TickCases, rd::ResultData; series::Union{Symbol, Vector{S
     # linestyles cycle through series when multiple pathogens share an axes
     styles = Dict(:exposed => :solid, :infectious => :dash, :removed => :dot, :deaths => :dashdot)
 
-    plot_ticks = plot(xlabel=upper_ticks, ylabel="Individuals", dpi=300, fontfamily = "Times Roman")
+    plot_ticks = plot(xlabel=upper_ticks, ylabel="Individuals", dpi=300, fontfamily = "Times Roman", legendfontsize = 6)
 
     for pid in pids
         sub = filter(row -> row.pathogen_id == pid, cases)
@@ -131,7 +131,7 @@ function generate(plt::TickCases, rds::Vector{ResultData}; pathogen = nothing, p
     uticks = rds[1] |> tick_unit
     upper_ticks = uticks |> uppercasefirst
 
-    p = plot(xlabel=upper_ticks, ylabel="Individuals", dpi=300, fontfamily = "Times Roman")
+    p = plot(xlabel=upper_ticks, ylabel="Individuals", dpi=300, fontfamily = "Times Roman", legendfontsize = 6)
 
     pid_filter = _resolve_pathogen_id(rds[1], pathogen)
     pids = sort(unique(vcat([unique(tick_cases(rd).pathogen_id) for rd in rds]...)))
@@ -166,7 +166,7 @@ end
 
 function generate(plt::TickCases, bd::BatchData; pathogen = nothing, plotargs...)
     uticks = get(sim_data(bd), "tick_unit", "tick")
-    p = plot(xlabel = uppercasefirst(uticks), ylabel = "Individuals", dpi = 300, fontfamily = "Times Roman")
+    p = plot(xlabel = uppercasefirst(uticks), ylabel = "Individuals", dpi = 300, fontfamily = "Times Roman", legendfontsize = 6)
     tc = tick_cases(bd)
     pnames = pathogen_names(bd)
     pids = _batch_pids(tc, pnames, pathogen)
