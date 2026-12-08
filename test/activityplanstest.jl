@@ -1849,6 +1849,27 @@ end
         # a sampler without contact rate or traits keeps the old formula: everyone counts in the group size
         hh, plans, p = household([1, 1, 0.1], r; csm = PlainTestSampler(RandomSampling()))
         @test all(agrees.(mean_contacts(() -> spread(hh, plans, cntnr, p, 1, 1, rng), p, n), [0, 0.5, stored(0.1) / 2], n))
+        # it warns once that absent members cost those present their contacts, with or without replacement
+        for replace in (true, false)
+            GEMS._ABSENT_DRAWN_WARNED[] = false
+            @test_logs (:warn, r"can't draw among the members present") match_mode = :any begin
+                for _ in 1:200; spread(hh, plans, cntnr, p, 1, 1, rng; replace = replace); end
+            end
+            @test_logs min_level = Logging.Warn begin
+                for _ in 1:200; spread(hh, plans, cntnr, p, 1, 1, rng; replace = replace); end
+            end
+        end
+        # but not while everyone is present, nor for samplers that draw among those present
+        GEMS._ABSENT_DRAWN_WARNED[] = false
+        hh1, plans1, p1 = household([1, 1, 1], r; csm = PlainTestSampler(RandomSampling()))
+        for replace in (true, false), _ in 1:200
+            spread(hh1, plans1, cntnr, p1, 1, 1, rng; replace = replace)
+        end
+        for (csm, replace) in ((ContactparameterSampling(Float64(r)), false), (RandomSampling(), false), (RandomSampling(), true)),
+                _ in 1:200
+            spread(hh, plans, cntnr, p, 1, 1, rng; csm = csm, replace = replace)
+        end
+        @test !GEMS._ABSENT_DRAWN_WARNED[]
 
         # without replacement: E[min(K, 1+X)/(1+X)] for the sampler's count K (`k_dist` over 0, 1, …) and X the
         # number of `ps` present, the chance a member is walked

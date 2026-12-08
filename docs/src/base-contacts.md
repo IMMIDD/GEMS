@@ -39,6 +39,7 @@ For a method of your own, GEMS gives up a contact after as many draws as there a
 Your own methods without a `contact_rate` still divide a member's contacts among all members, present or not, and keep each contact with the contact's scale; define `contact_rate` and `contact_rate_bound` to change that.
 `ContactparameterSampling` and `RandomSampling` with `replace = false` also meet those present, exactly while a host's and a contact's scales multiply to at most 1; above that, contacts are met somewhat too rarely, which a larger `oversample` shrinks.
 `AgeBasedContactSampling` with `replace = false`, and your own methods without replacement, divide contacts among all members.
+GEMS warns once when a method that divides contacts among all members draws someone not fully present.
 
 `AgeBasedContactSampling` sets a member's contact rate, at most twice its `contactparameter`, from the ages of all members of the setting, whatever their scale, active entry, closure or hospital state.
 A member makes that many contacts while anyone it can draw is present, spread by age weight over those present; the rate is about the `contactparameter` unless a small group mixes ages.

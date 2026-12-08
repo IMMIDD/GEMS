@@ -388,6 +388,7 @@ end
             _sample_present!(contacts, draws, csm, setting, idx, members, tick, length(draws), rng, plans, cntnr,
                 scale_bound, ignore_closures)
         else
+            _warn_absent_drawn(draws, csm, setting, plans, cntnr)
             append!(contacts, _thin_by_scale!(draws, scale_bound, plans, setting, cntnr, rng, ignore_closures))
         end
     end
@@ -407,8 +408,9 @@ function _sample_unique_call!(indivs::Vector{Individual}, csm::ContactSamplingMe
         idx::Int, members::AbstractVector{Individual}, tick::Int16, rng::Xoshiro, plans::ActivityPlanStore,
         cntnr::SettingsContainer)
     sample_contacts!(indivs, csm, setting, idx, members, tick, rng)
-    _draws_uniform_subsets(csm) || return indivs
-    return _walk_to_present!(indivs, setting, idx, members, rng, plans, cntnr)
+    _draws_uniform_subsets(csm) && return _walk_to_present!(indivs, setting, idx, members, rng, plans, cntnr)
+    _warn_absent_drawn(indivs, csm, setting, plans, cntnr)
+    return indivs
 end
 
 # How long a walk gets before it lists the members it has left (`_walk_rest!`)
@@ -601,6 +603,22 @@ _contact_scratch() = get!(() -> Individual[], task_local_storage(), :gems_contac
 # Whether `csm`'s calls without replacement return a uniform subset of the others, so they can walk on to
 # those present (`_walk_to_present!`)
 @inline _draws_uniform_subsets(::ContactSamplingMethod) = false
+
+# Set by the first `_warn_absent_drawn` that warns, so the warning comes once per session and costs nothing after
+const _ABSENT_DRAWN_WARNED = Threads.Atomic{Bool}(false)
+
+# Warns once if `csm`, which can't draw among those present, drew a member with presence below 1, whose contacts
+# those present then lose. Draws no random numbers.
+function _warn_absent_drawn(contacts::Vector{Individual}, csm::ContactSamplingMethod, setting::Setting,
+        plans::ActivityPlanStore, cntnr::SettingsContainer)
+    _ABSENT_DRAWN_WARNED[] && return nothing
+    any(c -> _presence(plans, c, setting, cntnr) < 1, contacts) || return nothing
+    # one thread warns
+    Threads.atomic_xchg!(_ABSENT_DRAWN_WARNED, true) && return nothing
+    @warn "$(typeof(csm)) can't draw among the members present, so absent members take up its draws and those present " *
+        "lose contacts. Where scales or inactive entries matter, sample with replacement, or define `contact_rate`."
+    return nothing
+end
 
 
 ###
