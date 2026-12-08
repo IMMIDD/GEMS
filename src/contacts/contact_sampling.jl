@@ -673,9 +673,18 @@ function _sample_past_contacts_in!(last_contact::Dict{Int32, Int16}, csm::Contac
     scale_bound = _scale_bound(s)
     contacts = sim.contact_buffers[Threads.threadid()]
     draws = sim.draw_buffers[Threads.threadid()]
+    # the dead leave transmission's frame, so the list is rebuilt at the first re-drawn tick after a death in it;
+    # such a death also means the list is not the living members, so `csm` is the copy
+    next_death = _next_death(members, end_tick)
 
     for t in start_tick:end_tick
         contact_filter(s, t) || continue
+        if t >= next_death
+            members = _members_alive_at(s, t, sim)
+            pos = findfirst(m -> m === ind, members)
+            membership_changed!(csm, s)
+            next_death = _next_death(members, end_tick)
+        end
         _draw_past_contacts_at!(contacts, draws, csm, s, pos, members, t, rng(sim), plans, cntnr, s_host, scale_bound)
         for c in contacts
             dead(c) && continue
@@ -687,6 +696,15 @@ end
 
 # Whether `m` was still alive at tick `t`.
 @inline _alive_at(m::Individual, t::Int16) = !dead(m) || death(m) > t
+
+# The first tick up to `end_tick` at which one of `members` is dead, `typemax(Int16)` if none dies by then.
+function _next_death(members::AbstractVector{Individual}, end_tick::Int16)::Int16
+    next = typemax(Int16)
+    for m in members
+        dead(m) && death(m) <= end_tick && (next = min(next, death(m)))
+    end
+    return next
+end
 
 # The members of leaf `s` alive at tick `t`. The dead follow the living, latest death first, so those alive
 # at `t` are a prefix, returned as a view; a new vector if member edits after deaths broke that order.

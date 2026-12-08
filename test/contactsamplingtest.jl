@@ -612,6 +612,35 @@ end
         @test inds[4] in members && inds[6] in members && inds[2] ∉ members
     end
 
+    @testset "a death in the window leaves the others to each other" begin
+        # a household of four, one dying at tick 3: from then on the host shares Poisson(3) among two
+        df = DataFrame(id = Int32.(1:4), sex = Int8.(zeros(4)), age = Int8.(fill(30, 4)), household = Int32.(ones(4)))
+        sim = Simulation(population = Population(df), household_contacts = ContactparameterSampling(3.0), seed = 1)
+        hh = settings(sim, Household)[1]
+        inds = individuals(sim)
+        GEMS.dead!(inds[4], true)
+        inds[4].death = Int16(3)
+        GEMS.mark_deceased!(hh, inds[4], GEMS.population(sim))
+        n = 3000
+        met = count(_ -> Int32(2) in keys(trace(inds[1], sim, [Household]; from = 1, to = 5,
+            filter = GEMS.ContactFilterFn((s, t) -> t == 5))), 1:n)
+        # 1 - exp(-1.5) with the dead member gone; 1 - exp(-1) if it still took draws
+        @test isapprox(met / n, 1 - exp(-1.5); atol = 0.03)
+    end
+
+    @testset "a raised scale reaches the container's bound before the repack" begin
+        sim, cntnr, plans, pop, inds, cs, yr = scaled_school(ContactparameterSampling(5.0))
+        @test GEMS._scale_bound(yr) == 2.5f0
+        set_scale!(sim, inds[8], SchoolClass, 2, 3.0)
+        @test GEMS._scale_bound(cs[2]) == 3.0f0
+        @test GEMS._scale_bound(yr) == 3.0f0
+        # a lowered scale keeps the container's higher bound, which the repack then recounts
+        set_scale!(sim, inds[8], SchoolClass, 2, 0.5)
+        @test GEMS._scale_bound(yr) == 3.0f0
+        GEMS.repack_dirty_pools!(cntnr)
+        @test GEMS._scale_bound(yr) == 2.5f0
+    end
+
     @testset "the sampling method's cache" begin
         sim, cntnr, plans, pop, inds, cs, yr = scaled_school(age_based())
         csm = contact_sampling_method(yr)

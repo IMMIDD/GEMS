@@ -663,12 +663,16 @@ function _refresh_scale_bound!(plans::ActivityPlanStore, s::T) where {T<:Individ
     return _set_scale_bound!(s, b)
 end
 
-# a pooled leaf's containers pick up its new bound when its block is repacked
+# a pooled leaf's containers recount its new bound when its block is repacked; a raise reaches them at once, so a
+# setting's bound covers its members also before the repack
 function _set_scale_bound!(s::T, b::Float32) where {T<:IndividualSetting}
     (hasfield(T, :scale_bound) && s.scale_bound != b) || return nothing
+    raised = b > s.scale_bound
     s.scale_bound = b
     pool = _pool(s)
-    pool === nothing || _mark_dirty!(pool, s)
+    pool === nothing && return nothing
+    _mark_dirty!(pool, s)
+    raised && pool isa HierarchicalSettingPool && _raise_container_bounds!(pool, s, b)
     return nothing
 end
 

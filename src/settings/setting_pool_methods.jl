@@ -495,6 +495,15 @@ function _count_closed_above!(pool::HierarchicalSettingPool, s::S, delta::Int) w
     return _count_closed_above!(pool, parent, delta)
 end
 
+# Raises the scale bound of every container above `s` to at least `b`, stopping at a setting without a parent.
+function _raise_container_bounds!(pool::HierarchicalSettingPool, s::S, b::Float32) where {S<:Setting}
+    _has_container(s) || return nothing
+    P = contained_type(S)
+    parent = @inbounds (pool.container_levels[_container_depth(P)]::ContainerLevel{P}).containers[s.contained]
+    hasfield(P, :scale_bound) && parent.scale_bound < b && (parent.scale_bound = b)
+    return _raise_container_bounds!(pool, parent, b)
+end
+
 # Whether every setting of the hierarchy with leaf type `L` is open. `false` if `L` has no pool
 function _all_open(cntnr::SettingsContainer, ::Type{L}) where {L<:Setting}
     pool = get(cntnr.pools, L, nothing)
