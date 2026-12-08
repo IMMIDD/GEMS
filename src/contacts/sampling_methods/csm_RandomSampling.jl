@@ -24,3 +24,10 @@ function sample_contacts!(indivs::Vector{Individual}, random_sampling_method::Ra
     contact_index = mod(individual_index + offset - 1, length(members)) + 1
     push!(indivs, members[contact_index])
 end
+
+# One uniform member per call, independent across calls, so its calls draw among those present
+# (`_sample_repeated_scaled!`) and walk on to those present without replacement (`_walk_to_present!`)
+@inline _knows_draw_weights(::RandomSampling) = true
+@inline _draw_weight(::RandomSampling, ::Individual, ::Individual) = 1.0
+@inline _draws_independently(::RandomSampling) = true
+@inline _draws_uniform_subsets(::RandomSampling) = true

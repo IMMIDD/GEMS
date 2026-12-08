@@ -464,7 +464,7 @@ end
                     spread = GEMS.sample_scaled_contacts!(Individual[], Individual[], contact_sampling_method(s), s, pos, frame, t, true,
                         r1, plans, cntnr, s_host, bound)
                     traced = GEMS._draw_past_contacts_at!(Individual[], Individual[], contact_sampling_method(s), s, pos, frame, t,
-                        s_host, bound, r2, plans, cntnr)
+                        r2, plans, cntnr, s_host, bound)
                     same_draws &= spread == traced
                     same_rng &= r1 == r2
                 end
@@ -492,14 +492,14 @@ end
         contacts, draws = Individual[], Individual[]
         s_host = GEMS._membership_scale(plans, inds[1], s, cntnr)
         for _ in 1:40_000
-            GEMS._draw_past_contacts_at!(contacts, draws, contact_sampling_method(s), s, 1, members, Int16(1), s_host, GEMS._scale_bound(s), rng, plans, cntnr)
+            GEMS._draw_past_contacts_at!(contacts, draws, contact_sampling_method(s), s, 1, members, Int16(1), rng, plans, cntnr, s_host, GEMS._scale_bound(s))
             foreach(c -> counts[id(c)] += 1, contacts)
         end
         # with 3 never present, 4 and 6 always, 2 and 5 half the time, host 1 meets j at s_j * E[1/(1 + others present)]
         @test isapprox(counts[2] / counts[4], (0.5 * (1/3 + 1/4) / 2) / ((1/2 + 2/3 + 1/4) / 4); atol = 0.03)
         # a host of half the scale draws half as many, on average
         half = sum(1:40_000) do _
-            length(GEMS._draw_past_contacts_at!(contacts, draws, contact_sampling_method(s), s, 1, members, Int16(1), s_host / 2, GEMS._scale_bound(s), rng, plans, cntnr))
+            length(GEMS._draw_past_contacts_at!(contacts, draws, contact_sampling_method(s), s, 1, members, Int16(1), rng, plans, cntnr, s_host / 2, GEMS._scale_bound(s)))
         end
         @test isapprox(half / sum(values(counts)), 0.5; atol = 0.03)
     end

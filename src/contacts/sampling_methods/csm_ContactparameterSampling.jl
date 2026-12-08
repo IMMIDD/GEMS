@@ -98,3 +98,9 @@ function sample_k_contacts!(indivs::Vector{Individual}, contactparameter_samplin
     end
     return indivs
 end
+
+# Every other member is equally likely, also without replacement, so a draw among those present can pick
+# one uniformly (`_draw_present!`) and a call walks on to those present (`_walk_to_present!`)
+@inline _knows_draw_weights(::ContactparameterSampling) = true
+@inline _draw_weight(::ContactparameterSampling, ::Individual, ::Individual) = 1.0
+@inline _draws_uniform_subsets(::ContactparameterSampling) = true
