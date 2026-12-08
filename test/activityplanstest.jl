@@ -21,7 +21,7 @@ struct WeightedTestSampler <: ContactSamplingMethod
     rate::Float64
 end
 function GEMS.sample_contacts!(indivs::Vector{Individual}, csm::WeightedTestSampler, setting::Setting, idx::Int,
-        members::AbstractVector{Individual}, tick::Int16, replace::Bool, rng::Xoshiro)
+        members::AbstractVector{Individual}, tick::Int16, rng::Xoshiro)
     for _ in 1:gems_rand(rng, Poisson(csm.rate))
         while true
             c = members[mod(idx + gems_rand(rng, 1:(length(members) - 1)) - 1, length(members)) + 1]
@@ -34,13 +34,21 @@ GEMS.contact_rate(csm::WeightedTestSampler, setting::Setting, idx::Int, members:
     length(members) > 1 ? csm.rate : 0.0
 GEMS.contact_rate_bound(csm::WeightedTestSampler) = csm.rate
 
-# another sampler's draws without its contact rate or traits, so scaled sampling takes the old path for it
+# another sampler's draws and `replace` without its contact rate or traits, so scaled sampling takes the old path for it
 struct PlainTestSampler{C<:ContactSamplingMethod} <: ContactSamplingMethod
     inner::C
 end
 GEMS.sample_contacts!(indivs::Vector{Individual}, csm::PlainTestSampler, setting::Setting, idx::Int,
-        members::AbstractVector{Individual}, tick::Int16, replace::Bool, rng::Xoshiro) =
-    sample_contacts!(indivs, csm.inner, setting, idx, members, tick, replace, rng)
+        members::AbstractVector{Individual}, tick::Int16, rng::Xoshiro) =
+    sample_contacts!(indivs, csm.inner, setting, idx, members, tick, rng)
+GEMS.with_replacement(csm::PlainTestSampler) = GEMS.with_replacement(csm.inner)
+GEMS.oversampling(csm::PlainTestSampler) = GEMS.oversampling(csm.inner)
+
+# `csm` with `replace` and `oversample`, for the samplers that take them
+with_replace(csm::ContactparameterSampling, replace, oversample) = ContactparameterSampling(csm.contactparameter, replace, oversample)
+with_replace(::RandomSampling, replace, oversample) = RandomSampling(replace = replace, oversample = oversample)
+with_replace(csm::PlainTestSampler, replace, oversample) = PlainTestSampler(with_replace(csm.inner, replace, oversample))
+with_replace(csm, replace, oversample) = replace && oversample == 1 ? csm : error("$(typeof(csm)) takes no replace or oversample")
 
 # more setting types than the membership mask has slots, and a container type, which gets none
 for k in 1:13
@@ -1405,13 +1413,13 @@ end
         present = GEMS.living_members(hh, cntnr)
         draws = Individual[]
         sampled(s, p, rng, s_host, bound; replace = true, oversample = 1) = GEMS.sample_scaled_contacts!(Individual[], draws,
-            contact_sampling_method(s), s, 1, p, Int16(1), replace, rng, plans, cntnr, Float32(s_host), Float32(bound);
-            oversample = Float32(oversample))
+            with_replace(contact_sampling_method(s), replace, oversample), s, 1, p, Int16(1), rng, plans, cntnr,
+            Float32(s_host), Float32(bound))
 
         # unscaled, it is the plain draw with no extra randomness
         r1 = Xoshiro(7); r2 = copy(r1)
         plain = Individual[]
-        sample_contacts!(plain, csm, hh, 1, present, Int16(1), true, r1)
+        sample_contacts!(plain, csm, hh, 1, present, Int16(1), r1)
         @test sampled(hh, present, r2, 1, 1) == plain
         @test r1 == r2
         @test isempty(sampled(hh, present, Xoshiro(7), 0, 1))
@@ -1465,7 +1473,7 @@ end
         alone = Individual(id = Int32(13), age = 30, sex = 1)
         hh3 = Household(id = Int32(3), contact_sampling_method = RandomSampling(), individuals = [alone])
         p3 = GEMS.living_members(hh3, cntnr)
-        @test_throws ArgumentError sample_contacts!(Individual[], RandomSampling(), hh3, 1, p3, Int16(1), true, Xoshiro(1))
+        @test_throws ArgumentError sample_contacts!(Individual[], RandomSampling(), hh3, 1, p3, Int16(1), Xoshiro(1))
         r3 = Xoshiro(5); r3_before = copy(r3)
         @test isempty(sampled(hh3, p3, r3, 1, 1))
         @test r3 == r3_before
@@ -1515,7 +1523,7 @@ end
         rr = Xoshiro(5)
         kept = sum(1:10_000) do _
             length(GEMS.sample_scaled_contacts!(Individual[], Individual[], ContactparameterSampling(2.0), ScaleReadSetting(),
-                1, inds, Int16(1), true, rr, plans, cntnr, 1.0f0, 1.0f0; thin = 0.1f0))
+                1, inds, Int16(1), rr, plans, cntnr, 1.0f0, 1.0f0; thin = 0.1f0))
         end
         @test SCALE_READS[] == 2 * kept
         @test isapprox(kept / 10_000, 0.2; atol = 0.02)
@@ -1526,8 +1534,8 @@ end
         draws = Individual[]
         rng = Xoshiro(11)
         sampled(s, p, s_host, bound, thin; replace = true, store = plain) = GEMS.sample_scaled_contacts!(Individual[], draws,
-            contact_sampling_method(s), s, 1, p, Int16(1), replace, rng, store, empty_cntnr, Float32(s_host), Float32(bound);
-            thin = Float32(thin))
+            with_replace(contact_sampling_method(s), replace, 1), s, 1, p, Int16(1), rng, store, empty_cntnr, Float32(s_host),
+            Float32(bound); thin = Float32(thin))
 
         # contacts thin by `thin` whether the host draws once, several times, or against a raised bound
         hh = Household(id = Int32(1), contact_sampling_method = ContactparameterSampling(20.0),
@@ -1620,8 +1628,8 @@ end
             return counts ./ n
         end
         spread(s, plans, cntnr, members, i, bound, rng; csm = contact_sampling_method(s), replace = true, kwargs...) =
-            GEMS.sample_scaled_contacts!(Individual[], Individual[], csm, s, i, members, Int16(1), replace, rng, plans, cntnr,
-                GEMS._membership_scale(plans, members[i], s, cntnr), Float32(bound); kwargs...)
+            GEMS.sample_scaled_contacts!(Individual[], Individual[], with_replace(csm, replace, 1), s, i, members, Int16(1), rng,
+                plans, cntnr, GEMS._membership_scale(plans, members[i], s, cntnr), Float32(bound); kwargs...)
 
         cntnr = SettingsContainer()
         # a household of members with scales `s` and ages `ages`, sampled with `csm`

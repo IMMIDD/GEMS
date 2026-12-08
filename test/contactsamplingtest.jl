@@ -100,12 +100,39 @@ struct NoMethodSampler <: ContactSamplingMethod end
             @test all(contact.id != i.id for contact in contacts)
         end
 
-        # Test that sample_contacts with replace=false avoids self-sampling and produces unique contacts
+        # Test that a method with replace = false avoids self-sampling and produces unique contacts
+        unique_cps = ContactparameterSampling(cps.contactparameter, false)
         for _ in 1:10
-            contacts = sample_contacts(cps, h, i_index, individuals(h), GEMS.DEFAULT_TICK, replace=false, rng = Xoshiro())
+            contacts = sample_contacts(unique_cps, h, i_index, individuals(h), GEMS.DEFAULT_TICK, rng = Xoshiro())
             @test all(contact.id != i.id for contact in contacts)
             @test length(unique([contact.id for contact in contacts])) == length(contacts)
         end
+
+        # replace defaults to true and is settable via constructors and config parameters
+        @test GEMS.with_replacement(cps)
+        @test !GEMS.with_replacement(ContactparameterSampling(2, false))
+        @test !GEMS.with_replacement(ContactparameterSampling(contactparameter = 2.0, replace = false))
+        csm = create_contact_sampling_method(Dict("type" => "ContactparameterSampling",
+            "parameters" => Dict("contactparameter" => 2, "replace" => false, "oversample" => 4)))
+        @test csm isa ContactparameterSampling && !GEMS.with_replacement(csm)
+        @test GEMS.with_replacement(RandomSampling())
+        # oversample defaults to 1, is settable the same way and has to be at least 1
+        @test GEMS.oversampling(cps) == 1 && GEMS.oversampling(RandomSampling()) == 1
+        @test GEMS.oversampling(csm) == 4
+        @test_throws ArgumentError ContactparameterSampling(contactparameter = 2.0, replace = false, oversample = 0.5)
+
+        # a simulation draws no contacts ahead for a method without replacement, but samples each visit with it
+        df = DataFrame(id = Int32.(1:40), sex = Int8.(ones(40)), age = Int8.(fill(30, 40)), household = Int32.(cld.(1:40, 4)))
+        sim = Simulation(population = Population(df), household_contacts = ContactparameterSampling(2, false), seed = 1)
+        @test GEMS._rate_bound(settingscontainer(sim), GEMS.setting_type_index(Household)) == Inf
+        run!(sim)
+        @test tick(sim) > 0
+
+        # a method without replacement draws at most the other members, each once
+        no_repl = ContactparameterSampling(50, false)
+        contacts = sample_contacts(no_repl, h, i_index, individuals(h), GEMS.DEFAULT_TICK, rng = Xoshiro(1))
+        @test length(contacts) <= length(indis) - 1
+        @test length(unique(c.id for c in contacts)) == length(contacts)
     end
 
     @testset "AgeBasedContactSampling" begin
@@ -157,12 +184,22 @@ struct NoMethodSampler <: ContactSamplingMethod end
         # Sampling from a setting where no individual is present should result in an error
         @test_throws ArgumentError sample_contacts(abcs1, empty_h, i_index, individuals(empty_h), GEMS.DEFAULT_TICK, rng = Xoshiro())
 
-        # replace=false avoids self-sampling and produces unique contacts
+        # replace = false avoids self-sampling and produces unique contacts
+        unique_abcs3 = AgeBasedContactSampling(3.0, 10, ContactMatrix{Float64}(m, 10, 100), Float64[], false)
         for _ in 1:10
-            contacts = sample_contacts(abcs3, h3, i_index, individuals(h3), GEMS.DEFAULT_TICK, replace = false, rng = Xoshiro())
+            contacts = sample_contacts(unique_abcs3, h3, i_index, individuals(h3), GEMS.DEFAULT_TICK, rng = Xoshiro())
             @test all(c -> c.id != i.id, contacts)
             @test length(unique(c.id for c in contacts)) == length(contacts)
         end
+
+        # replace defaults to true and is settable via both constructors
+        @test GEMS.with_replacement(abcs1)
+        @test !GEMS.with_replacement(AgeBasedContactSampling(1.0, 10, ContactMatrix{Float64}(m, 10, 100), Float64[], false))
+        @test !GEMS.with_replacement(AgeBasedContactSampling(contactparameter = 1.0, interval = 5,
+            contact_matrix_file = BASE_FOLDER * "/test/testdata/contact_matrix.txt", replace = false))
+        @test GEMS.oversampling(abcs1) == 1
+        @test GEMS.oversampling(AgeBasedContactSampling(1.0, 10, ContactMatrix{Float64}(m, 10, 100), Float64[], false, 3)) == 3
+        @test_throws ArgumentError AgeBasedContactSampling(1.0, 10, ContactMatrix{Float64}(m, 10, 100), Float64[], false, 0.5)
 
     end
 
@@ -171,7 +208,7 @@ struct NoMethodSampler <: ContactSamplingMethod end
         indivs = [Individual(id = j, age = 18, sex = 1) for j in 0:10]
         h = Household(id = 1, individuals = indivs, contact_sampling_method = rs)
 
-        result = sample_contacts(rs, h, 1, indivs, GEMS.DEFAULT_TICK, true, Xoshiro(42))
+        result = sample_contacts(rs, h, 1, indivs, GEMS.DEFAULT_TICK, Xoshiro(42))
         @test result isa Vector{Individual}
         @test length(result) == 1
     end
@@ -185,7 +222,7 @@ struct NoMethodSampler <: ContactSamplingMethod end
         buffer = Vector{Individual}()
         
         # Call the new ! version
-        sample_contacts!(buffer, rs, h, 1, indis, Int16(1), true, Xoshiro(42))
+        sample_contacts!(buffer, rs, h, 1, indis, Int16(1), Xoshiro(42))
 
         @test length(buffer) == 1
         @test buffer[1] isa Individual
@@ -204,28 +241,28 @@ struct NoMethodSampler <: ContactSamplingMethod end
         @testset "mutating keyword method" begin
             csm = KwMutatingSampler()
             buf = Individual[]
-            sample_contacts!(buf, csm, h, 1, inds, tick, true, Xoshiro(1))
+            sample_contacts!(buf, csm, h, 1, inds, tick, Xoshiro(1))
             @test ids(buf) == [inds[1].id]
 
             # the view reaches the sampler as it is, with nothing copied on the way
             buf = Individual[]
-            sample_contacts!(buf, csm, h, 1, slice, tick, true, Xoshiro(1))
+            sample_contacts!(buf, csm, h, 1, slice, tick, Xoshiro(1))
             @test ids(buf) == [inds[1].id]
         end
 
         @testset "non-mutating keyword method" begin
             csm = KwNonMutatingSampler()
             buf = Individual[]
-            sample_contacts!(buf, csm, h, 1, inds, tick, true, Xoshiro(1))
+            sample_contacts!(buf, csm, h, 1, inds, tick, Xoshiro(1))
             @test ids(buf) == [inds[1].id, inds[end].id]
 
             # results are appended to the buffer, not swapped in for it
             buf = [inds[3]]
-            sample_contacts!(buf, csm, h, 1, slice, tick, true, Xoshiro(1))
+            sample_contacts!(buf, csm, h, 1, slice, tick, Xoshiro(1))
             @test ids(buf) == [inds[3].id, inds[1].id, inds[end].id]
 
             # and the non-mutating entry point reaches the same method
-            @test ids(sample_contacts(csm, h, 1, slice, tick, true, Xoshiro(1))) ==
+            @test ids(sample_contacts(csm, h, 1, slice, tick, Xoshiro(1))) ==
                 [inds[1].id, inds[end].id]
         end
 
@@ -234,13 +271,13 @@ struct NoMethodSampler <: ContactSamplingMethod end
 
             # already a Vector, so it is handed over directly
             buf = Individual[]
-            sample_contacts!(buf, csm, h, 1, inds, tick, true, Xoshiro(1))
+            sample_contacts!(buf, csm, h, 1, inds, tick, Xoshiro(1))
             @test ids(buf) == ids(inds)
 
             # a view has to be materialised first - the deprecated path, which warns
             buf = Individual[]
             with_logger(NullLogger()) do
-                sample_contacts!(buf, csm, h, 1, slice, tick, true, Xoshiro(1))
+                sample_contacts!(buf, csm, h, 1, slice, tick, Xoshiro(1))
             end
             @test ids(buf) == ids(inds)
         end
@@ -248,7 +285,7 @@ struct NoMethodSampler <: ContactSamplingMethod end
         @testset "no method defined" begin
             csm = NoMethodSampler()
             err = try
-                sample_contacts!(Individual[], csm, h, 1, inds, tick, true, Xoshiro(1))
+                sample_contacts!(Individual[], csm, h, 1, inds, tick, Xoshiro(1))
                 nothing
             catch e
                 e
@@ -258,7 +295,7 @@ struct NoMethodSampler <: ContactSamplingMethod end
 
             # a view gets the same answer rather than falling into the copying path
             @test_throws ErrorException sample_contacts!(Individual[], csm, h, 1, slice,
-                tick, true, Xoshiro(1))
+                tick, Xoshiro(1))
         end
     end
 
@@ -281,13 +318,12 @@ struct NoMethodSampler <: ContactSamplingMethod end
         # slot, so the individual can only reach a valid contact via the self-swap
         pair = [Individual(id = 1, age = 30, sex = 1),
                 Individual(id = 2, age = 30, sex = 1)]
-        abcs2 = AgeBasedContactSampling(100.0, 10, ContactMatrix{Float64}(m, 10, 100), Float64[])
+        abcs2 = AgeBasedContactSampling(100.0, 10, ContactMatrix{Float64}(m, 10, 100), Float64[], false)
         h3 = Household(id = 3, individuals = copy(pair), contact_sampling_method = abcs2)
 
         drew = false
         for s in 1:20
-            contacts = sample_contacts(abcs2, h3, 1, pair, GEMS.DEFAULT_TICK,
-                replace = false, rng = Xoshiro(s))
+            contacts = sample_contacts(abcs2, h3, 1, pair, GEMS.DEFAULT_TICK, rng = Xoshiro(s))
             @test all(c -> c.id == pair[2].id, contacts) # never themselves
             drew |= !isempty(contacts)
         end
@@ -301,7 +337,7 @@ struct NoMethodSampler <: ContactSamplingMethod end
         tick = GEMS.DEFAULT_TICK
         household(csm) = Household(id = 1, individuals = copy(inds), contact_sampling_method = csm)
         plans, cntnr = GEMS.ActivityPlanStore(), SettingsContainer()
-        scaled(csm, h, rng, s_host, thin) = GEMS.sample_scaled_contacts!(Individual[], Individual[], csm, h, 2, inds, tick, true, rng,
+        scaled(csm, h, rng, s_host, thin) = GEMS.sample_scaled_contacts!(Individual[], Individual[], csm, h, 2, inds, tick, rng,
             plans, cntnr, Float32(s_host), 1.0f0; thin = Float32(thin))
 
         # with or without `contact_rate`, a host keeps `s_host * thin` times a call's mean contacts
@@ -311,7 +347,7 @@ struct NoMethodSampler <: ContactSamplingMethod end
             AgeBasedContactSampling(4.0, 10, ContactMatrix{Float64}(m, 10, 100), Float64[]), KwMutatingSampler()]
         for csm in samplers, s_host in (1, 2.5)
             h = household(csm)
-            mu = mean(length(sample_contacts(csm, h, 2, inds, tick, true, rng)) for _ in 1:n)
+            mu = mean(length(sample_contacts(csm, h, 2, inds, tick, rng)) for _ in 1:n)
             counts = [length(scaled(csm, h, rng, s_host, 0.3)) for _ in 1:n]
             @test abs(mean(counts) - mu * s_host * 0.3) < 5 * sqrt((var(counts) + mu * s_host * 0.3) / n)
         end
@@ -347,7 +383,7 @@ struct NoMethodSampler <: ContactSamplingMethod end
             h = household(csm)
             rate = contact_rate(csm, h, idx, inds, tick)
             @test rate <= contact_rate_bound(csm)
-            counts = [length(sample_contacts(csm, h, idx, inds, tick, true, rng)) for _ in 1:n]
+            counts = [length(sample_contacts(csm, h, idx, inds, tick, rng)) for _ in 1:n]
             @test abs(mean(counts) - rate) < 5 * sqrt(rate / n)
         end
 
@@ -356,7 +392,7 @@ struct NoMethodSampler <: ContactSamplingMethod end
         for csm in (cps, abcs)
             h = household(csm)
             freq(v) = [count(c -> c === i, v) / length(v) for i in inds]
-            sampled = reduce(vcat, [sample_contacts(csm, h, 5, inds, tick, true, rng) for _ in 1:(n ÷ 4)])
+            sampled = reduce(vcat, [sample_contacts(csm, h, 5, inds, tick, rng) for _ in 1:(n ÷ 4)])
             own = sample_k_contacts!(Individual[], csm, h, 5, inds, tick, length(sampled), rng)
             generic = invoke(sample_k_contacts!, generic_draw, Individual[], csm, h, 5, inds, tick, length(sampled), rng)
             @test length(own) == length(generic) == length(sampled)
@@ -370,7 +406,7 @@ struct NoMethodSampler <: ContactSamplingMethod end
         eye = AgeBasedContactSampling(2.5, 10, ContactMatrix{Float64}(Float64[i == j for i in 1:10, j in 1:10], 10, 100), Float64[])
         h = Household(id = 1, individuals = copy(alone), contact_sampling_method = eye)
         @test contact_rate(eye, h, 1, alone, tick) == 0.0
-        @test isempty(sample_contacts(eye, h, 1, alone, tick, true, rng))
+        @test isempty(sample_contacts(eye, h, 1, alone, tick, rng))
         @test_throws ErrorException sample_k_contacts!(Individual[], eye, h, 1, alone, tick, 1, rng)
 
         # a membership change drops the rate cache
@@ -461,7 +497,7 @@ end
                     s_host = GEMS._membership_scale(plans, host, s, cntnr)
                     r1 = Xoshiro(100 * pos + t)
                     r2 = copy(r1)
-                    spread = GEMS.sample_scaled_contacts!(Individual[], Individual[], contact_sampling_method(s), s, pos, frame, t, true,
+                    spread = GEMS.sample_scaled_contacts!(Individual[], Individual[], contact_sampling_method(s), s, pos, frame, t,
                         r1, plans, cntnr, s_host, bound)
                     traced = GEMS._draw_past_contacts_at!(Individual[], Individual[], contact_sampling_method(s), s, pos, frame, t,
                         r2, plans, cntnr, s_host, bound)

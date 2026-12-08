@@ -37,6 +37,8 @@ This holds for every contact sampling method with a `contact_rate`, and for `Ran
 Each contact is drawn as the method draws, but only among those present: with `AgeBasedContactSampling`, contacts follow the age weights over the members present.
 For a method of your own, GEMS gives up a contact after as many draws as there are other members, which matters only where those present carry little of the host's weight: if they carry `c` in `n` of it, a contact is lost with a chance of about `exp(-c)`.
 Your own methods without a `contact_rate` still divide a member's contacts among all members, present or not, and keep each contact with the contact's scale; define `contact_rate` and `contact_rate_bound` to change that.
+`ContactparameterSampling` and `RandomSampling` with `replace = false` also meet those present, exactly while a host's and a contact's scales multiply to at most 1; above that, contacts are met somewhat too rarely, which a larger `oversample` shrinks.
+`AgeBasedContactSampling` with `replace = false`, and your own methods without replacement, divide contacts among all members.
 
 `AgeBasedContactSampling` sets a member's contact rate, at most twice its `contactparameter`, from the ages of all members of the setting, whatever their scale, active entry, closure or hospital state.
 A member makes that many contacts while anyone it can draw is present, spread by age weight over those present; the rate is about the `contactparameter` unless a small group mixes ages.

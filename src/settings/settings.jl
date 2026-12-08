@@ -48,7 +48,8 @@ write results into `indivs`.
 
 If its number of contacts is Poisson, also implement `contact_rate` and `contact_rate_bound`, and
 optionally `sample_k_contacts!`, so a simulation can draw that number before it touches the setting and
-draw each contact among the members present.
+draw each contact among the members present. If it samples without replacement, implement `with_replacement`
+to return `false`, and optionally `oversampling`.
 """
 abstract type ContactSamplingMethod end
 
@@ -797,7 +798,7 @@ Sets the `ContactSamplingMethod` of this setting to the provided method. During 
 `contact_sampling_method!(sim, setting, csm)`, which keeps the simulation's contact rate bound current.
 """
 function contact_sampling_method!(setting::Setting, csm::ContactSamplingMethod)
-    contact_rate_bound(csm) > contact_rate_bound(setting.contact_sampling_method) &&
+    _ahead_rate_bound(csm) > _ahead_rate_bound(setting.contact_sampling_method) &&
         @warn "The new contact sampling method of a $(typeof(setting)) may draw more contacts than the old one. " *
             "In a simulation, set it with `contact_sampling_method!(sim, setting, csm)`, or contacts may be missed." maxlog = 1
     return _assign_contact_sampling_method!(setting, csm)

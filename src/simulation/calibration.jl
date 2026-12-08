@@ -37,9 +37,11 @@ function assign_values_to_parameters!(sim; x, arg)
                 T = typeof(first(instances))
                 # the type's own method, which a measure in the last run may have swapped on some settings
                 stored = _stored_type_method(settingscontainer(sim), T)
-                csm_type = typeof(something(stored, first(instances).contact_sampling_method))
+                old_csm = something(stored, first(instances).contact_sampling_method)
+                new_csm = old_csm isa ContactparameterSampling ?
+                    ContactparameterSampling(value, old_csm.replace, old_csm.oversample) : typeof(old_csm)(value)
                 # assign rate to all settings of specified type, and keep it through `reset!`
-                _set_type_contact_sampling_method!(sim, T, csm_type(value))
+                _set_type_contact_sampling_method!(sim, T, new_csm)
             end
             continue
         end

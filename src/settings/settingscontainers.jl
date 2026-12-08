@@ -24,7 +24,7 @@ mutable struct SettingsContainer
     pools::Dict{DataType, HierarchicalSettingPool}
     # the pool the built settings of a type without containers share, keyed by that type
     flat_pools::Dict{DataType, FlatSettingPool}
-    # per setting type index, at least the `contact_rate_bound` of each setting's method; Inf until scanned
+    # per setting type index, at least the `_ahead_rate_bound` of each setting's method; Inf until scanned
     rate_bounds::Vector{Float64}
     # per setting type index, its rank among this container's types: built-ins by index, then the rest by name
     type_ranks::Vector{UInt8}
@@ -170,11 +170,11 @@ function _raise_rate_bound!(container::SettingsContainer, setting::Setting)
     t = Int(setting_type_index(typeof(setting)))
     b = container.rate_bounds
     length(b) < t && append!(b, fill(Inf, t - length(b)))
-    @inbounds b[t] = max(b[t], contact_rate_bound(contact_sampling_method(setting)))
+    @inbounds b[t] = max(b[t], _ahead_rate_bound(contact_sampling_method(setting)))
     return nothing
 end
 
-# Sets each type's contact rate bound to the largest `contact_rate_bound` among its settings' methods.
+# Sets each type's contact rate bound to the largest `_ahead_rate_bound` among its settings' methods.
 # A type without settings stays Inf, so one added later without `add!` still falls back.
 function _refresh_rate_bounds!(container::SettingsContainer)
     for T in settingtypes(container)
@@ -196,7 +196,7 @@ function _max_rate_bound(stngs::Vector{T}) where {T<:Setting}
         csm = contact_sampling_method(s)
         csm === last_csm && continue
         last_csm = csm
-        bound = max(bound, contact_rate_bound(csm))
+        bound = max(bound, _ahead_rate_bound(csm))
     end
     return bound
 end

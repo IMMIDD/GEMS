@@ -8,7 +8,7 @@ export membership_changed!
 ###
 
 """
-    sample_contacts!(indivs::Vector{Individual}, contact_sampling_method::ContactSamplingMethod, setting::Setting, individual_index::Int, members::AbstractVector{Individual}, tick::Int16, replace::Bool, rng::Xoshiro)
+    sample_contacts!(indivs::Vector{Individual}, contact_sampling_method::ContactSamplingMethod, setting::Setting, individual_index::Int, members::AbstractVector{Individual}, tick::Int16, rng::Xoshiro)
 
 Fallback: determines which keyword-based method a user defined (mutating or non-mutating) and routes the internal positional call accordingly.
 A sampler written against `Vector{Individual}` still works, via a deprecated path that copies.
@@ -20,7 +20,6 @@ function sample_contacts!(
     individual_index::Int,
     members::AbstractVector{Individual},
     tick::Int16,
-    replace::Bool,
     rng::Xoshiro
 )
     # probe with the type the setting actually supplied
@@ -28,11 +27,11 @@ function sample_contacts!(
 
     # mutating keyword method
     if _user_method(sample_contacts!, Tuple{Vector{Individual}, typeof(csm), Setting, Int, P, Int16}, 2)
-        return sample_contacts!(indivs, csm, setting, individual_index, members, tick; replace=replace, rng=rng)
+        return sample_contacts!(indivs, csm, setting, individual_index, members, tick; rng=rng)
 
     # non-mutating keyword method
     elseif _user_method(sample_contacts, Tuple{typeof(csm), Setting, Int, P, Int16}, 1)
-        new_contacts = sample_contacts(csm, setting, individual_index, members, tick; replace=replace, rng=rng)
+        new_contacts = sample_contacts(csm, setting, individual_index, members, tick; rng=rng)
         append!(indivs, new_contacts)
         return indivs
 
@@ -41,7 +40,7 @@ function sample_contacts!(
             _user_method(sample_contacts!, Tuple{Vector{Individual}, typeof(csm), Setting, Int, Vector{Individual}, Int16}, 2) ||
             _user_method(sample_contacts, Tuple{typeof(csm), Setting, Int, Vector{Individual}, Int16}, 1))
         @warn "$(typeof(csm)) types members as Vector{Individual}. Widen it to AbstractVector{Individual} to avoid a copy per call." maxlog=1
-        return sample_contacts!(indivs, csm, setting, individual_index, collect(members), tick, replace, rng)
+        return sample_contacts!(indivs, csm, setting, individual_index, collect(members), tick, rng)
 
     # if they defined neither, throw error
     else
@@ -56,7 +55,6 @@ end
         individual_index::Int,
         members::AbstractVector{Individual},
         tick::Int16,
-        replace::Bool,
         rng::Xoshiro
     )
 
@@ -68,11 +66,10 @@ function sample_contacts(
     individual_index::Int,
     members::AbstractVector{Individual},
     tick::Int16,
-    replace::Bool,
     rng::Xoshiro
 )
     indivs = Vector{Individual}()
-    sample_contacts!(indivs, csm, setting, individual_index, members, tick, replace, rng)
+    sample_contacts!(indivs, csm, setting, individual_index, members, tick, rng)
     return indivs
 end
 
@@ -83,7 +80,6 @@ end
         individual_index::Int,
         members::AbstractVector{Individual},
         tick::Int16;
-        replace::Bool = true,
         rng::Xoshiro = Xoshiro()
     )
 
@@ -95,16 +91,15 @@ function sample_contacts(
     individual_index::Int,
     members::AbstractVector{Individual},
     tick::Int16;
-    replace::Bool = true,
     rng::Xoshiro = Xoshiro()
 )
-    return sample_contacts(csm, setting, individual_index, members, tick, replace, rng)
+    return sample_contacts(csm, setting, individual_index, members, tick, rng)
 end
 
 """
     contact_rate(csm::ContactSamplingMethod, setting::Setting, individual_index::Int, members::AbstractVector{Individual}, tick::Int16)::Float64
 
-The mean number of contacts `sample_contacts!` returns with `replace = true`. Defining it promises
+The mean number of contacts `sample_contacts!` returns, for a method with replacement. Defining it promises
 that number is Poisson and its contacts are independent of each other and of their number, which
 lets the simulation draw the number before it touches the setting.
 """
@@ -121,9 +116,25 @@ meaning `csm` defines no `contact_rate`.
 contact_rate_bound(csm::ContactSamplingMethod)::Float64 = Inf
 
 """
+    with_replacement(csm::ContactSamplingMethod)::Bool
+
+Whether `csm` may draw the same contact more than once per individual and tick. `true` by default;
+a method sampling without replacement defines it to return `false`.
+"""
+with_replacement(csm::ContactSamplingMethod)::Bool = true
+
+"""
+    oversampling(csm::ContactSamplingMethod)::Float32
+
+How many times more often a method without replacement is called above scale 1, which shrinks the
+bias of merging its calls. `1` by default.
+"""
+oversampling(csm::ContactSamplingMethod)::Float32 = 1.0f0
+
+"""
     sample_k_contacts!(indivs::Vector{Individual}, csm::ContactSamplingMethod, setting::Setting, individual_index::Int, members::AbstractVector{Individual}, tick::Int16, k::Int, rng::Xoshiro)
 
-Appends exactly `k` contacts to `indivs`, each drawn as one of `sample_contacts!`'s with `replace = true`.
+Appends exactly `k` contacts to `indivs`, each drawn as one of `sample_contacts!`'s, for a method with replacement.
 Defaults to keeping the first `k` of repeated `sample_contacts!` calls, which `contact_rate`'s promise makes
 exact; define it to skip the discarded draws. A simulation draws each visit's contacts with it, and calls
 it again for further candidates when some are absent.
@@ -139,7 +150,7 @@ function sample_k_contacts!(indivs::Vector{Individual}, csm::ContactSamplingMeth
     calls = 0
     while k > 0
         (calls += 1) > limit && error("$(typeof(csm)) returns fewer contacts than its contact_rate")
-        sample_contacts!(empty!(draws), csm, setting, individual_index, members, tick, true, rng)
+        sample_contacts!(empty!(draws), csm, setting, individual_index, members, tick, rng)
         n = min(k, length(draws))
         append!(indivs, view(draws, 1:n))
         k -= n
@@ -213,11 +224,12 @@ end
 ###
 
 """
-    sample_scaled_contacts!(contacts, draws, csm, setting, idx, members, tick, replace, rng, plans, cntnr,
-        s_host, scale_bound; oversample = 1.0f0, thin = 1.0f0, drawn = DEFAULT_CONTACT_DRAW, keep = _keep_contact)
+    sample_scaled_contacts!(contacts, draws, csm, setting, idx, members, tick, rng, plans, cntnr,
+        s_host, scale_bound; thin = 1.0f0, drawn = DEFAULT_CONTACT_DRAW, keep = _keep_contact)
 
 Samples the host's contacts in `setting` into `contacts`, scaled by the host's and each contact's
-scale there. Draws nothing extra while every scale involved is 1.
+scale there. Draws nothing extra while every scale involved is 1. `with_replacement(csm)` and
+`oversampling(csm)` decide how `csm` is called.
 
 # Parameters
 
@@ -228,31 +240,28 @@ scale there. Draws nothing extra while every scale involved is 1.
 - `idx::Int`: The host's position in `members`
 - `members::AbstractVector{Individual}`: The setting's living members, the host included
 - `tick::Int16`: Current tick
-- `replace::Bool`: Whether contacts are drawn with replacement
 - `rng::Xoshiro`: Random number generator
 - `plans::ActivityPlanStore`: Activity plans the contacts' scales are read from
 - `cntnr::SettingsContainer`: Settings container, for scales in container settings
 - `s_host::Float32`: The host's scale in `setting`
 - `scale_bound::Float32`: Upper bound on any member's scale in `setting`, see `_scale_bound`
-- `oversample::Float32`: Without replacement, calls the sampler this many times more to shrink the
-  bias above scale 1, see `_sample_unique_scaled!`
 - `thin::Float32`: Probability to keep each contact, on top of its scales
 - `drawn::_ContactDraw`: Contacts drawn before the visit, which are thinned to the visit's rate.
-  Drawing any ahead needs a method with `contact_rate` and `replace`
+  Drawing any ahead needs a method with `contact_rate`, see `_has_contact_rate`
 - `keep`: Decides each contact against the bound: `_keep_contact`, or `_keep_past_contact` for tracing. Merged
   calls without replacement always keep with `_keep_unique_contact`
 """
 function sample_scaled_contacts!(contacts::Vector{Individual}, draws::Vector{Individual},
         csm::ContactSamplingMethod, setting::Setting, idx::Int, members::AbstractVector{Individual},
-        tick::Int16, replace::Bool, rng::Xoshiro, plans::ActivityPlanStore, cntnr::SettingsContainer,
-        s_host::Float32, scale_bound::Float32; oversample::Float32 = 1.0f0, thin::Float32 = 1.0f0,
+        tick::Int16, rng::Xoshiro, plans::ActivityPlanStore, cntnr::SettingsContainer,
+        s_host::Float32, scale_bound::Float32; thin::Float32 = 1.0f0,
         drawn::_ContactDraw = DEFAULT_CONTACT_DRAW, keep::K = _keep_contact) where {K}
     r = s_host * scale_bound
     empty!(contacts)
     # a lone member could only meet itself
     (r == 0 || length(members) <= 1) && return contacts
 
-    if replace && _has_contact_rate(csm)
+    if _has_contact_rate(csm)
         # one count for the visit: Poisson, or the contacts drawn ahead thinned to the visit's rate
         rate = _visit_rate(contact_rate(csm, setting, idx, members, tick), s_host, scale_bound, thin)
         k = _drawn_ahead(drawn) ? _thinned_count(drawn.n, rate / drawn.rate_bound, rng) : gems_rand(rng, Poisson(rate))
@@ -263,7 +272,7 @@ function sample_scaled_contacts!(contacts::Vector{Individual}, draws::Vector{Ind
     _drawn_ahead(drawn) && error("contacts were drawn before the visit for a $(typeof(csm)), which has no `contact_rate`; " *
         "set sampling methods during a simulation with `contact_sampling_method!(sim, setting, csm)`")
 
-    if replace
+    if with_replacement(csm)
         # `r` calls, each thinned
         return _sample_repeated_scaled!(contacts, draws, csm, setting, idx, members, tick, rng, plans, cntnr, r,
             scale_bound, thin, keep)
@@ -275,7 +284,7 @@ function sample_scaled_contacts!(contacts::Vector{Individual}, draws::Vector{Ind
     else
         # several calls, merged so each contact is met once
         return _sample_unique_scaled!(contacts, draws, csm, setting, idx, members, tick, rng, plans, cntnr, r,
-            scale_bound, thin, oversample)
+            scale_bound, thin, oversampling(csm))
     end
 end
 
@@ -356,7 +365,7 @@ function _draw_candidates!(draws::Vector{Individual}, csm::ContactSamplingMethod
         members::AbstractVector{Individual}, tick::Int16, n::Int, rng::Xoshiro)
     _has_contact_rate(csm) && return sample_k_contacts!(draws, csm, setting, idx, members, tick, n, rng)
     for _ in 1:(100 * n + 100)
-        sample_contacts!(draws, csm, setting, idx, members, tick, true, rng)
+        sample_contacts!(draws, csm, setting, idx, members, tick, rng)
         isempty(draws) || return draws
     end
     error("$(typeof(csm)) keeps returning no contacts, though it draws independently")
@@ -386,10 +395,10 @@ end
     return contacts
 end
 
-# Samples as `sample_contacts!` does with replacement, then keeps each contact with probability `p`
+# Samples as `sample_contacts!` does, then keeps each contact with probability `p`
 function _sample_thinned!(indivs::Vector{Individual}, csm::ContactSamplingMethod, setting::Setting, idx::Int,
         members::AbstractVector{Individual}, tick::Int16, p::Float32, rng::Xoshiro)
-    sample_contacts!(indivs, csm, setting, idx, members, tick, true, rng)
+    sample_contacts!(indivs, csm, setting, idx, members, tick, rng)
     return _thin_uniformly!(indivs, p, rng)
 end
 
@@ -398,7 +407,7 @@ end
 function _sample_unique_call!(indivs::Vector{Individual}, csm::ContactSamplingMethod, setting::Setting,
         idx::Int, members::AbstractVector{Individual}, tick::Int16, rng::Xoshiro, plans::ActivityPlanStore,
         cntnr::SettingsContainer)
-    sample_contacts!(indivs, csm, setting, idx, members, tick, false, rng)
+    sample_contacts!(indivs, csm, setting, idx, members, tick, rng)
     _draws_uniform_subsets(csm) || return indivs
     return _walk_to_present!(indivs, setting, idx, members, rng, plans, cntnr)
 end
@@ -585,8 +594,11 @@ end
 # list of the members a long walk has left (`_walk_rest!`), which calls no sampler meanwhile
 _contact_scratch() = get!(() -> Individual[], task_local_storage(), :gems_contact_scratch)::Vector{Individual}
 
-# Whether `csm` defines `contact_rate`, which a finite `contact_rate_bound` says
-@inline _has_contact_rate(csm::ContactSamplingMethod) = isfinite(contact_rate_bound(csm))
+# Whether `csm` samples with replacement and defines `contact_rate`, which a finite `contact_rate_bound` says
+@inline _has_contact_rate(csm::ContactSamplingMethod) = with_replacement(csm) && isfinite(contact_rate_bound(csm))
+
+# The rate a setting type's contacts can be drawn ahead at for `csm`, Inf if `csm` has no usable `contact_rate`
+@inline _ahead_rate_bound(csm::ContactSamplingMethod) = _has_contact_rate(csm) ? contact_rate_bound(csm) : Inf
 
 # Whether GEMS knows how likely `csm` draws each member relative to the others (`_draw_weight(csm, host, c)`),
 # so a long draw among those present can pick one by weight (`_draw_present!`)
@@ -690,12 +702,12 @@ function _members_alive_at(c::ContainerSetting, t::Int16, sim::Simulation)
     return members
 end
 
-# One tick's re-drawn contacts, into `contacts`: `sample_scaled_contacts!` with `replace = true` and no thinning,
+# One tick's re-drawn contacts, into `contacts`: `sample_scaled_contacts!` with no thinning,
 # keeping contacts whatever today's closures and `can_be_contacted` say. A test holds the two together.
 _draw_past_contacts_at!(contacts::Vector{Individual}, draws::Vector{Individual}, csm::ContactSamplingMethod,
         s::Setting, pos::Int, members::AbstractVector{Individual}, t::Int16, rng::Xoshiro, plans::ActivityPlanStore,
         cntnr::SettingsContainer, s_host::Float32, scale_bound::Float32) =
-    sample_scaled_contacts!(contacts, draws, csm, s, pos, members, t, true, rng, plans, cntnr, s_host, scale_bound;
+    sample_scaled_contacts!(contacts, draws, csm, s, pos, members, t, rng, plans, cntnr, s_host, scale_bound;
         keep = _keep_past_contact)
 
 

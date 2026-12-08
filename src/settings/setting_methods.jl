@@ -603,7 +603,7 @@ function _set_type_contact_sampling_method!(sim::Simulation, ::Type{T}, csm::Con
     cntnr.type_methods_changed[t] = false
     _set_contact_sampling_method!(settings(cntnr, T), stored, T)
     # every setting of the type now holds it, so its bound is exact
-    cntnr.rate_bounds[t] = contact_rate_bound(csm)
+    cntnr.rate_bounds[t] = _ahead_rate_bound(csm)
     return nothing
 end
 

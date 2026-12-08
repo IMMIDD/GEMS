@@ -572,6 +572,8 @@ Defines the routine which is used to generate contacts between individuals in a 
 ```
 The `type` argument specifies the `ContactSamplingMethod` that conditions the dispatching to the respective `sample_contacts!(...)` function when running GEMS.
 The subsequent `[.parameters]` section holds the arguments that the GEMS engine will pass to the `ContactSamplingMethod` struct upon initialization.
+`ContactparameterSampling`, `AgeBasedContactSampling` and `RandomSampling` also take `replace = false` to draw each contact at most once per individual and tick (default `true`).
+With `replace = false`, `oversample` (default `1`) calls the method more often above scale 1, which brings settings with large scales closer to their exact rates.
 
 #### [Declaring Setting Types](@id config-setting-types)
 A section whose name is not one of the built-in setting types declares a new setting type of that name.
