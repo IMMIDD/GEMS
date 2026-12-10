@@ -16,7 +16,7 @@ mutable struct Batch
 
     Create a `Batch` with `n_runs` copies of the simulation configuration
     defined by `simargs`. Any keyword arguments accepted by `Simulation()`
-    can be passed here.
+    can be passed here, except a `Population` object, as every run needs its own.
 
     Pass `setup = sim -> ...` to attach interventions, strategies, or triggers
     to each simulation after construction but before it runs.
