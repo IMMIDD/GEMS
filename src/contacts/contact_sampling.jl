@@ -671,8 +671,8 @@ function _sample_past_contacts_in!(last_contact::Dict{Int32, Int16}, csm::Contac
     # today counts as off for the whole window
     s_host = _membership_scale(plans, ind, s, cntnr; ignore_closures = true)
     scale_bound = _scale_bound(s)
-    contacts = sim.contact_buffers[Threads.threadid()]
-    draws = sim.draw_buffers[Threads.threadid()]
+    contacts = contact_buffers(sim)[Threads.threadid()]
+    draws = sim.scratch_buffers.draw[Threads.threadid()]
     # the dead leave transmission's frame, so the list is rebuilt at the first re-drawn tick after a death in it;
     # such a death also means the list is not the living members, so `csm` is the copy
     next_death = _next_death(members, end_tick)
