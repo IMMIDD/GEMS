@@ -4,8 +4,8 @@ These functions handle the aggregation of interesting data from a simulation run
 and combine them into specific output variables
 =#
 export PostProcessor, SerialOnly
-export simulation, infectionsDF, sim_infectionsDF, populationDF
-export deathsDF, vaccinationsDF, testsDF, pooltestsDF, serotestsDF, compartmentsDF
+export simulation, infectionsDF, sim_infectionsDF, with_population_columns, populationDF
+export deathsDF, vaccinationsDF, testsDF, pooltestsDF, serotestsDF, compartmentsDF, healthDF, customDF
 
 """
     PostProcessor
@@ -23,6 +23,8 @@ A type to provide data processing features supplying reports, plots, or other da
 - `pooltestsDF::DataFrame`: Output of the pool test logger
 - `serotestsDF::DataFrame`: Output of the seroprevalence test logger
 - `quarantinesDF::DataFrame`: Output of th quarantine logger
+- `healthDF::DataFrame`: Output of the health logger
+- `customDF::DataFrame`: Output of the custom logger
 - `cache::Dict{String, Any}`: Internal cache to store and retrieve intermediate results
 
 """
@@ -38,6 +40,8 @@ mutable struct PostProcessor
     serotestsDF::DataFrame
     quarantinesDF::DataFrame
     compartmentsDF::DataFrame
+    healthDF::DataFrame
+    customDF::DataFrame
 
     # dataframe cache to speed up calculations
     cache::Dict{String, Any}
@@ -49,18 +53,34 @@ mutable struct PostProcessor
     Create a `PostProcessor` object for an associated `Simulation`. Post Processing requires a simulation to be done.
     """
     function PostProcessor(simulation::Simulation)
-       
+
+        # a run can end on settings opened or closed; repack their pools here, before result steps
+        # that may run concurrently read them
+        repack_dirty_pools!(settingscontainer(simulation))
+
         # convert population model to dataframe
         pop = dataframe(population(simulation))
-        
+
         # import tests
         tests = dataframe(testlogger(simulation))
-        
+
         # import seroprevalence tests
         serotests = dataframe(seroprevalencelogger(simulation))
 
-        # join all infections with additional info from population DF
-        infections = simulation |> infectionlogger |> dataframe
+        # import infections
+        infections = dataframe(infectionlogger(simulation))
+
+        # the logger keeps the infectee's household; locate the infection there, with its setting's AGS
+        lats, lons = _household_coordinates(infections.household_id, infections.setting_id, households(simulation))
+        infection_ags = _setting_ags(infections.setting_type, infections.setting_id, settingscontainer(simulation))
+        insertcols!(infections, :household_id, :lat => lats, :lon => lons, :ags => infection_ags; after = true)
+        infection_households = infections.household_id
+        DataFrames.select!(infections, Not(:household_id))
+
+        # the logger stores the progression index; resolve it here, where pathogens are known
+        infections[!, :progression_id] = progression_names(pathogens(simulation),
+            infections.pathogen_id, infections.progression_id)
+        DataFrames.rename!(infections, :progression_id => :progression_category)
 
         # calculate generation time and serial interval against each infection's source infection
         source_rows = _matching_rows(infections.source_infection_id, infections.infection_id)
@@ -77,19 +97,20 @@ mutable struct PostProcessor
             infections[!, name] = _gather(detections[!, name], detection_rows)
         end
 
-        # add population data of the infecter (_a) and the infectee (_b)
-        for (id_col, suffix) in ((:id_a, "_a"), (:id_b, "_b"))
-            rows = _matching_rows(infections[!, id_col], pop.id)
-            for name in names(pop, Not(:id))
-                infections[!, name * suffix] = _gather(pop[!, name], rows)
-            end
-        end
+        # the population data of the infecter (_a) and the infectee (_b) that post processing reads
+        population_rows = _row_index(pop.id)
+        rows_a = _matching_rows(infections.id_a, population_rows)
+        rows_b = _matching_rows(infections.id_b, population_rows)
+        infections.age_a = _gather(pop.age, rows_a)
+        infections.age_b = _gather(pop.age, rows_b)
+        # the household at infection
+        infections.household_b = infection_households
 
         sim_households = households(simulation)
 
-        # each household's AGS once, so the rows read one compact vector rather than every household object
+        # each household's AGS once, as one compact vector
         household_ags = ags.(sim_households)
-        infections.household_ags_a = _ags_of_households(infections.household_a, household_ags)
+        infections.household_ags_a = _ags_of_households(_gather(pop.household, rows_a), household_ags)
         infections.household_ags_b = _ags_of_households(infections.household_b, household_ags)
 
         deaths = dataframe(deathlogger(simulation))
@@ -100,7 +121,7 @@ mutable struct PostProcessor
         insertcols!(infections, columnindex(infections, :recovery) + 1, :removed => removed)
 
         # join deaths with additional info from population DF
-        death_population_rows = _matching_rows(deaths.id, pop.id)
+        death_population_rows = _matching_rows(deaths.id, population_rows)
         for name in names(pop, Not(:id))
             deaths[!, name] = _gather(pop[!, name], death_population_rows)
         end
@@ -110,14 +131,14 @@ mutable struct PostProcessor
 
         # join vaccinations with additional info from population DF
         vaccinations = dataframe(vaccinationlogger(simulation))
-        vaccination_rows = _matching_rows(vaccinations.id, pop.id)
+        vaccination_rows = _matching_rows(vaccinations.id, population_rows)
         for name in names(pop, Not(:id))
             vaccinations[!, name] = _gather(pop[!, name], vaccination_rows)
         end
         vaccinations.household_ags = _ags_of_households(vaccinations.household, household_ags)
 
         # join tests with population data
-        test_population_rows = _matching_rows(tests.id, pop.id)
+        test_population_rows = _matching_rows(tests.id, population_rows)
         for name in names(pop, Not(:id))
             tests[!, name] = _gather(pop[!, name], test_population_rows)
         end
@@ -135,7 +156,13 @@ mutable struct PostProcessor
             :detected => :detected_cnt,
             :dead => :dead_cnt)
 
-        new(simulation, infections, pop, deaths, vaccinations, tests, pooltests, serotests, quarantines, compartments, Dict{String, Any}())
+        health = dataframe(healthlogger(simulation))
+
+        # the custom logger keeps its data as a DataFrame already; copy it, as the other tables are copies
+        custom = copy(dataframe(customlogger(simulation)))
+
+        new(simulation, infections, pop, deaths, vaccinations, tests, pooltests, serotests, quarantines, compartments, health, custom,
+            Dict{String, Any}())
     end
 
 
@@ -177,6 +204,9 @@ _post_processing_rng(sim::Simulation, step::String) = Xoshiro(hash((seed(sim), s
 ### CACHING
 ###
 
+# guards every PostProcessor's cache, as result steps may run concurrently
+const _POST_PROCESSOR_CACHE_LOCK = ReentrantLock()
+
 """
     store_cache(postProcessor::PostProcessor, name::String, data::Any)
 
@@ -185,7 +215,9 @@ is set (in constants.jl). Can be retrieved via the specified name.
 """
 function store_cache(postProcessor::PostProcessor, name::String, data::Any)
     if POST_PROCESSOR_CACHING
-        postProcessor.cache[name] = data
+        lock(_POST_PROCESSOR_CACHE_LOCK) do
+            postProcessor.cache[name] = data
+        end
     end
 end
 
@@ -196,7 +228,9 @@ Returns `true` if the PostProcessor's internal cache has a data object
 stored with the specified name.
 """
 function in_cache(postProcessor::PostProcessor, name::String)::Bool
-    return(haskey(postProcessor.cache, name))
+    return lock(_POST_PROCESSOR_CACHE_LOCK) do
+        haskey(postProcessor.cache, name)
+    end
 end
 
 """
@@ -206,7 +240,9 @@ Returns a data object stored in the PostProcessor's internal
 cache with the specified name.
 """
 function load_cache(postProcessor::PostProcessor, name::String)
-    return(postProcessor.cache[name])
+    return lock(_POST_PROCESSOR_CACHE_LOCK) do
+        postProcessor.cache[name]
+    end
 end
 
 
@@ -216,12 +252,21 @@ end
 
 # The row of `ids` holding each key, 0 where none does: a left join's matching, by array index.
 # `ids` must be unique integers; ids that are close together keep the index small.
-function _matching_rows(keys::AbstractVector, ids::AbstractVector)
+_matching_rows(keys::AbstractVector, ids::AbstractVector) = _matching_rows(keys, _row_index(ids))
+
+# The smallest of `ids` and the row of each id from there on, 0 for ids not in it, for `_matching_rows`.
+function _row_index(ids::AbstractVector)::Tuple{Int, Vector{Int32}}
     lo, hi = isempty(ids) ? (1, 0) : Int.(extrema(ids))
     row_of = zeros(Int32, hi - lo + 1)
     for (r, id) in enumerate(ids)
         row_of[id - lo + 1] = r
     end
+    return lo, row_of
+end
+
+# `_matching_rows` with an index `_row_index` built.
+function _matching_rows(keys::AbstractVector, (lo, row_of)::Tuple{Int, Vector{Int32}})
+    hi = lo + length(row_of) - 1
     rows = zeros(Int32, length(keys))
     for (k, key) in enumerate(keys)
         (ismissing(key) || key < lo || key > hi) && continue
@@ -279,11 +324,10 @@ end
 # the pathogens of a simulation, sorted by id
 _sorted_pathogen_ids(pp::PostProcessor) = sort(collect(map(id, pathogens(simulation(pp)))))
 
-# The AGS of each row's household, `missing` without one; typed like the `ByRow` it replaces, so a column
-# without `missing` values is a plain `Vector{AGS}`.
+# The AGS of each row's household, `missing` without one (`missing` or an id below 1). A column without `missing` values is a plain `Vector{AGS}`.
 function _ags_of_households(households::AbstractVector, household_ags::Vector{AGS})
     n = length(households)
-    out = (n == 0 || any(ismissing, households)) ? Vector{Union{Missing, AGS}}(undef, n) : Vector{AGS}(undef, n)
+    out = (n == 0 || any(h -> ismissing(h) || h < 1, households)) ? Vector{Union{Missing, AGS}}(undef, n) : Vector{AGS}(undef, n)
     _fill_ags!(out, households, household_ags)
     return out
 end
@@ -291,10 +335,52 @@ end
 function _fill_ags!(out::Vector, households::AbstractVector, household_ags::Vector{AGS})
     Threads.@threads for k in eachindex(households)
         h = households[k]
-        out[k] = ismissing(h) ? missing : household_ags[h]
+        out[k] = (ismissing(h) || h < 1) ? missing : household_ags[h]
     end
     return out
 end
+
+# Per household id, how many people have it as their primary household
+function _primary_household_sizes(households::AbstractVector, n_households::Int)
+    sizes = zeros(Int16, n_households)
+    for h in households
+        (ismissing(h) || h < 1) || (sizes[h] += Int16(1))
+    end
+    return sizes
+end
+
+# Each row's household coordinates, NaN for a seed, which has no setting to be located at
+function _household_coordinates(household_ids::AbstractVector, setting_ids::AbstractVector, households::Vector{Household})
+    lat_of, lon_of = map(lat, households), map(lon, households)
+    lats, lons = similar(lat_of, length(household_ids)), similar(lon_of, length(household_ids))
+    Threads.@threads for k in eachindex(household_ids)
+        h = household_ids[k]
+        lats[k], lons[k] = (h == DEFAULT_SETTING_ID || setting_ids[k] == DEFAULT_SETTING_ID) ? (NaN32, NaN32) : (lat_of[h], lon_of[h])
+    end
+    return lats, lons
+end
+
+# Each row's AGS id, that of the setting it happened in; -1 for a seed, which has no setting
+function _setting_ags(setting_types::AbstractVector{Char}, setting_ids::AbstractVector, cntnr::SettingsContainer)
+    # every setting's AGS id by setting id, per setting type; an ASCII char indexes a dense table
+    ascii_ids = fill(Int32[], 128)
+    other_ids = Dict{Char, Vector{Int32}}()
+    for T in settingtypes(cntnr)
+        stngs = settings(cntnr, T)
+        isempty(stngs) && continue
+        c = settingchar(first(stngs), cntnr)
+        isascii(c) ? (ascii_ids[codepoint(c) + 1] = _ags_ids(stngs)) : (other_ids[c] = _ags_ids(stngs))
+    end
+    out = Vector{Int32}(undef, length(setting_ids))
+    Threads.@threads for k in eachindex(setting_ids)
+        sid, c = setting_ids[k], setting_types[k]
+        out[k] = sid == DEFAULT_SETTING_ID ? Int32(-1) : (isascii(c) ? ascii_ids[codepoint(c) + 1] : other_ids[c])[sid]
+    end
+    return out
+end
+
+# the AGS id of each setting, by setting id
+_ags_ids(stngs::Vector{T}) where {T<:Setting} = Int32[id(ags(s)) for s in stngs]
 
 # `recovery` cleared to -1 where the host died before it, and the tick each infection ended
 function _recovery_and_removal(recovery::AbstractVector, death_ticks::AbstractVector, death_rows::Vector{Int32})
@@ -311,9 +397,14 @@ function _recovery_and_removal(recovery::AbstractVector, death_ticks::AbstractVe
     return new_recovery, removed
 end
 
-# `col` at each of `rows`, `missing` for row 0: the column a left join adds
+# `col` at each of `rows`, `missing` for row 0: the column a left join adds. Without a row 0 it is a
+# plain `Vector{T}`, which spares a type byte per row.
 function _gather(col::AbstractVector{T}, rows::Vector{Int32}) where {T}
-    out = Vector{Union{Missing, T}}(undef, length(rows))
+    out = any(iszero, rows) ? Vector{Union{Missing, T}}(undef, length(rows)) : Vector{T}(undef, length(rows))
+    return _fill_gather!(out, col, rows)
+end
+
+function _fill_gather!(out::Vector, col::AbstractVector, rows::Vector{Int32})
     Threads.@threads for k in eachindex(rows)
         r = rows[k]
         out[k] = r == 0 ? missing : col[r]
@@ -401,22 +492,15 @@ Returns the internal flat infections `DataFrame`.
 | `serial_interval`      | `Int16`   | Time between onset of symptoms of this and preceeding infection                      |
 | `test_type`            | `String`  | Type of test which detected this infection                                           |
 | `first_detected_tick`  | `Int16`   | Tick of (reportable) test that first detected this infection                         |
-| `sex_a`                | `Int8`    | Infecter sex                                                                         |
 | `age_a`                | `Int8`    | Infecter age                                                                         |
-| `education_a`          | `Int8`    | Infecter education level                                                             |
-| `occupation_a`         | `Int16`   | Infecter occupation group                                                            |
-| `household_a`          | `Int32`   | Infecter associated household                                                        |
-| `office_a`             | `Int32`   | Infecter associated office                                                           |
-| `schoolclass_a`        | `Int32`   | Infecter associated schoolclass                                                      |
-| `sex_b`                | `Int8`    | Infectee sex                                                                         |
 | `age_b`                | `Int8`    | Infectee age                                                                         |
-| `education_b`          | `Int8`    | Infectee education level                                                             |
-| `occupation_b`         | `Int16`   | Infectee occupation group                                                            |
 | `household_b`          | `Int32`   | Infectee associated household                                                        |
-| `office_b`             | `Int32`   | Infectee associated office                                                           |
-| `schoolclass_b`        | `Int32`   | Infectee associated schoolclass                                                      |
 | `household_ags_a`      | `AGS`     | Infecter household German Community Identification Number                            |
 | `household_ags_b`      | `AGS`     | Infectee household German Community Identification Number                            |
+
+These are the population columns GEMS's own results and reports read. The infecter's and infectee's
+other population data (sex, education, occupation, office, ...) are added by
+`with_population_columns(infectionsDF(postProcessor), postProcessor, columns...)`.
 """
 function infections(postProcessor::PostProcessor)
     return postProcessor.infectionsDF
@@ -628,6 +712,33 @@ function compartmentsDF(postProcessor::PostProcessor)
     return(postProcessor.compartmentsDF)
 end
 
+"""
+    healthDF(postProcessor::PostProcessor)
+
+Returns a `DataFrame` of the host care events (hospital, ICU and ventilation admissions and discharges).
+
+# Columns
+
+| Name    | Type     | Description                                              |
+| :------ | :------- | :------------------------------------------------------- |
+| `tick`  | `Int16`  | Tick of the event                                        |
+| `id`    | `Int32`  | Individual id                                            |
+| `event` | `Symbol` | Event, e.g. `:hospital_admission` or `:icu_discharge`    |
+"""
+function healthDF(postProcessor::PostProcessor)
+    return postProcessor.healthDF
+end
+
+"""
+    customDF(postProcessor::PostProcessor)
+
+Returns the `DataFrame` of the simulation's custom logger, one row per tick and one column per
+logged function.
+"""
+function customDF(postProcessor::PostProcessor)
+    return postProcessor.customDF
+end
+
 ### DATA ANALYSIS ###
 
 """
@@ -651,6 +762,36 @@ function sim_infectionsDF(postProcessor::PostProcessor)
     store_cache(postProcessor, "sim_infectionsDF", sim_infs)
 
     return sim_infs
+end
+
+"""
+    with_population_columns(infections::AbstractDataFrame, postProcessor::PostProcessor, columns...)
+
+Returns `infections` (e.g. `infectionsDF(postProcessor)`, or some of its rows) with the infecter's
+(`_a`) and the infectee's (`_b`) population data, one column per column of `populationDF`, such as
+`sex_a` or `office_b`. Passing `columns` (e.g. `"sex_b"`, `:office_a`) adds only those.
+The result shares the columns it takes from `infections`.
+"""
+function with_population_columns(infections::AbstractDataFrame, postProcessor::PostProcessor,
+        columns::Union{AbstractString, Symbol}...)
+    pop = populationDF(postProcessor)
+    available = [name * suffix for suffix in ("_a", "_b") for name in names(pop, Not(:id))]
+    added = isempty(columns) ? available : unique(string.(columns))
+    unknown = setdiff(added, available)
+    isempty(unknown) || throw(ArgumentError("Unknown population columns $unknown; available are $available"))
+    out = DataFrame(infections; copycols = !(infections isa DataFrame))
+    population_rows = _row_index(pop.id)
+    for (id_col, suffix) in (("id_a", "_a"), ("id_b", "_b"))
+        side = filter(c -> endswith(c, suffix), added)
+        isempty(side) && continue
+        rows = _matching_rows(out[!, id_col], population_rows)
+        for c in side
+            out[!, c] = _gather(pop[!, chop(c, tail = 2)], rows)
+        end
+    end
+    # the population columns before the household AGS, where the full table always had them
+    ags_cols = intersect(["household_ags_a", "household_ags_b"], names(out))
+    return select!(out, setdiff(names(out), added, ags_cols), added, ags_cols)
 end
 
 ###

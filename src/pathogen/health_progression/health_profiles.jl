@@ -480,8 +480,9 @@ function calculate_health_profile(fc::FatalHealthProfile, individual::Individual
     return care, outcome
 end
 
-# splits the built-in profiles so `f` dispatches statically on them; custom profiles dispatch dynamically
-@inline function _with_profile(f::F, profile::Union{Nothing, HealthProfile}) where {F}
+# splits the built-in profiles so `f` dispatches statically on them; custom profiles dispatch dynamically,
+# asserted to return an `R` so the static branches return unboxed
+@inline function _with_profile(f::F, profile::Union{Nothing, HealthProfile}, ::Type{R}) where {F, R}
     profile === nothing && return f(nothing)
     profile isa MildHealthProfile && return f(profile)
     profile isa SevereHealthProfile && return f(profile)
@@ -489,7 +490,7 @@ end
     profile isa WardHealthProfile && return f(profile)
     profile isa ICUHealthProfile && return f(profile)
     profile isa FatalHealthProfile && return f(profile)
-    return f(profile)
+    return f(profile)::R
 end
 
 

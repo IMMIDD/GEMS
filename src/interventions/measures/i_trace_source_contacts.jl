@@ -28,19 +28,18 @@ add_measure!(my_str, TraceSourceContacts(siblings, lookback = 14))
 The above example traces the source of the index's infection and then everyone the source
 infected (the index's 'siblings'), triggering 'my\\_other\\_str' for each of them.
 
-With `resample_contacts = true`, non-infected contacts from the same window are traced as well.
-They are re-drawn from the index's settings of the given `settingtypes` (default: `Household`,
-`Office`, `SchoolClass`) using today's memberships, so they are a plausible set, not the contacts
-drawn during the run. A `contact_filter(setting, tick)` returning `false` skips re-drawing in that
-setting at that tick, e.g. to leave out a past school closure. Past quarantines, hospital stays and
-homebound days of the index are not known, so re-drawn contacts may include settings it could not visit at the time.
+With `resample_contacts = true`, non-infected contacts from the same window are traced as well. They are re-drawn in the index's settings of the given `settingtypes`
+(default: every setting type the simulation has, except `GlobalSetting` and `Municipality`, `Household` first), from today's members and scales, so they are a
+plausible set, not the contacts drawn during the run. A `contact_filter(setting, tick)` returning `false` skips a setting
+at that tick, e.g. to leave out a past closure. Past quarantines, hospital stays and homebound days of the index are not
+known, so re-drawn contacts may include settings it could not visit at the time.
 
 The optional `max_contacts` caps how many contacts the index names; a random subset of that size is
 picked before the `success_rate` draws (default: no cap).
 """
-struct TraceSourceContacts <: IMeasure
+struct TraceSourceContacts{FU<:IStrategy} <: IMeasure
     success_rate::Union{Float64, TraceRateFn}
-    follow_up::IStrategy
+    follow_up::FU
     lookback::Int16
     resample_contacts::Bool
     settingtypes::Vector{DataType}
@@ -49,7 +48,7 @@ struct TraceSourceContacts <: IMeasure
 
     function TraceSourceContacts(follow_up::IStrategy; success_rate::Union{Real, Function} = 1.0,
             lookback::Integer = 14, resample_contacts::Bool = false,
-            settingtypes::Vector{DataType} = DataType[Household, Office, SchoolClass],
+            settingtypes::Vector{DataType} = _all_trace_types(follow_up.sim),
             contact_filter::Function = (setting, tick) -> true, max_contacts::Integer = typemax(Int))
         if lookback < 1
             throw(ArgumentError("lookback parameter must be at least 1"))
@@ -60,14 +59,14 @@ struct TraceSourceContacts <: IMeasure
         end
 
         if success_rate isa Function
-            return(new(TraceRateFn(success_rate), follow_up, Int16(lookback), resample_contacts, settingtypes, ContactFilterFn(contact_filter), max_contacts))
+            return(new{typeof(follow_up)}(TraceRateFn(success_rate), follow_up, Int16(lookback), resample_contacts, settingtypes, ContactFilterFn(contact_filter), max_contacts))
         end
 
         if !(0 <= success_rate <= 1)
             throw(ArgumentError("success_rate parameter must be between 0 and 1"))
         end
 
-        return(new(Float64(success_rate), follow_up, Int16(lookback), resample_contacts, settingtypes, ContactFilterFn(contact_filter), max_contacts))
+        return(new{typeof(follow_up)}(Float64(success_rate), follow_up, Int16(lookback), resample_contacts, settingtypes, ContactFilterFn(contact_filter), max_contacts))
     end
 end
 

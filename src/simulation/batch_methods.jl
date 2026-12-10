@@ -42,6 +42,9 @@ function process!(batch::Batch;
     # per-run seeds are controlled here, so a `seed` baked into a simconfig would be ignored
     any(cfg -> haskey(cfg, :seed), configs) &&
         @warn "A `seed` in a Batch simconfig is ignored; `process!` sets per-run seeds. Pass `seed` to `process!` instead."
+    # every run builds its settings into the population, so runs can't share one
+    any(cfg -> get(cfg, :population, nothing) isa Population, configs) &&
+        throw(ArgumentError("A Batch can't take a Population object, as every run needs its own; pass a population identifier, file path or DataFrame instead."))
 
     master_seed = seed !== nothing ? Int64(seed) : gems_rand(Xoshiro(), 0:typemax(Int64))
     sim_seeds = let rng = Xoshiro(master_seed)

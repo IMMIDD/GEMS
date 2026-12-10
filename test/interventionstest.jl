@@ -24,9 +24,10 @@ end
 
 # logs an infection without putting it into the infectee's cache, as if it had already ended
 function log_ended_infection!(sim, infectee, infecter, exposure, onset, recovery)
-    log!(GEMS.infectionlogger(sim), Int32(infecter), id(infectee), Int8(1), :Mild, Int16(exposure),
+    logger = GEMS.infectionlogger(sim)
+    log!(logger, GEMS.reserve_infection_ids!(logger, 1), Int32(infecter), id(infectee), Int8(1), Int8(1), Int16(exposure),
         Int16(onset), Int16(-1), Int16(-1), Int16(-1), Int16(-1), Int16(-1), Int16(recovery),
-        Int32(0), 'h', Float32(0), Float32(0), Int32(0), Int32(0))
+        Int32(0), 'h', Int32(0), Int32(0))
 end
 
 @testset "Interventions" begin
@@ -41,7 +42,8 @@ end
     @test length(sim.strategies) == 2
 
     #define Individuals and settings
-    i = Individual(id=1, sex=0, age=31, household=1)
+    i = Individual(id=1, sex=0, age=31)
+    fake_membership!(population(sim), i, Household, 1)
     i2 = Individual(id=4, age=10, sex=1)
     indis = [Individual(id=j, age=18, sex=1) for j in range(0, 3)]
     indis2 = [Individual(id=j, age=18, sex=1) for j in range(0, 3)]
@@ -121,6 +123,33 @@ end
         @test occursin("2:", output_measures)
     end
 
+    @testset "Conditions may take the simulation" begin
+        df = DataFrame(id = Int32.(1:2), age = Int8[30, 31], sex = Int8[1, 1], household = Int32[1, 2])
+        pop = Population(df)
+        assign_settings!(pop, individuals(pop)[1], Office => 1)
+        sim_c = Simulation(population = pop)
+        worker, other = individuals(sim_c)
+
+        # 2-arg accessors like `is_working` are bound to the simulation
+        str = IStrategy("workers", sim_c, condition = is_working)
+        @test GEMS.condition(str)(worker) && !GEMS.condition(str)(other)
+        add_measure!(str, SelfIsolation(1), condition = is_working, delay = (i, sim) -> is_working(i, sim) ? 2 : 0)
+        entry = measures(str)[end]
+        @test entry.condition(worker) && !entry.condition(other)
+        @test entry.delay(worker) == 2 && entry.delay(other) == 0
+        fm = FindMembers(str, selectionfilter = is_working)
+        @test GEMS.selectionfilter(fm)(worker) && !GEMS.selectionfilter(fm)(other)
+        s_str = SStrategy("busy", sim_c, condition = (s, sim) -> !isempty(individuals(s, sim)))
+        @test GEMS.condition(s_str)(households(sim_c)[1])
+        # a method for one setting type is enough for a setting condition
+        @test SStrategy("households only", sim_c, condition = (h::Household) -> true) isa SStrategy
+
+        # one that cannot take the focal object fails at setup, not mid-run
+        @test_throws ArgumentError IStrategy("bad", sim_c, condition = (h::Household) -> true)
+        @test_throws ArgumentError add_measure!(str, SelfIsolation(1), delay = (h::Household) -> 1)
+        @test_throws ArgumentError FindMembers(str, selectionfilter = (h::Household) -> true)
+    end
+
     @testset "SelfIsolation Measure" begin
         self_isolation = SelfIsolation(14)
         add_measure!(i_strategy, self_isolation)
@@ -197,6 +226,98 @@ end
         @test events_from_strategy(evs, i_strategy2)
     end
 
+    @testset "Find Settings" begin
+        df = DataFrame(id = Int32.(1:3), age = Int8.(30:32), sex = Int8.(ones(3)),
+                       household = Int32[1, 2, 2], office = Int32[1, 1, 2])
+        pop = Population(df)
+        a = individuals(pop)[1]
+        # a also lives in household 2 and works in office 2
+        assign_settings!(pop, a, Household => 2, Office => 2)
+        sim4 = Simulation(population = pop)
+        fu = SStrategy("find_settings_fu", sim4)
+        add_measure!(fu, CloseSetting())
+        eq = GEMS.event_queue(sim4)
+        empty!(eq)
+
+        # FindSetting acts on the primary, or on the setting it is given
+        process_measure(sim4, a, FindSetting(Household, fu))
+        @test followup_focals(drain_events!(eq)) == [households(sim4)[1]]
+        process_measure(sim4, a, FindSetting(Household, fu), Int32(2))
+        @test followup_focals(drain_events!(eq)) == [households(sim4)[2]]
+
+        # FindSettingMembers likewise
+        i_fu = IStrategy("find_members_fu", sim4)
+        add_measure!(i_fu, SelfIsolation(Int16(1)))   # sentinel so events are enqueued
+        process_measure(sim4, a, FindSettingMembers(Household, i_fu), Int32(2))
+        @test Set(followup_focals(drain_events!(eq))) == Set(individuals(households(sim4)[2]))
+
+        # FindAllSettings acts on every setting of the type; the queue, not the measure, orders them
+        fs = FindAllSettings(Office, fu)
+        @test settingtype(fs) === Office
+        @test follow_up(fs) === fu
+        process_measure(sim4, a, fs)
+        @test Set(id.(followup_focals(drain_events!(eq)))) == Set(Int32[1, 2])
+
+        # without a settings file the offices belong to no department: a clear error, and nothing to find
+        @test_throws ArgumentError getsetting(a, sim4, Department)
+        @test isempty(setting_ids(a, Department, sim4))
+        process_measure(sim4, a, FindSetting(Department, fu))
+        process_measure(sim4, a, FindSettingMembers(Department, i_fu))
+        @test isempty(eq)
+
+        # a container is found above each setting and handed over once
+        mktempdir() do dir
+            path = joinpath(dir, "pop.csv")
+            mpath = joinpath(dir, "extra.csv")
+            spath = joinpath(dir, "settings.jld2")
+            CSV.write(path, df)
+            CSV.write(mpath, DataFrame(id = Int32[1], setting_type = ["Office"], setting_id = Int32[2]))
+            # both offices in one department
+            jldsave(spath; data = Dict(
+                :Office => DataFrame(id = Int32[1, 2], contained = Int32[1, 1]),
+                :Department => DataFrame(id = Int32[1], contains = [Int32[1, 2]])))
+            sim5 = Simulation(population = path, membershipsfile = mpath, settingsfile = spath)
+            a5 = individuals(sim5)[1]
+            @test setting_ids(a5, Office, sim5) == Int32[1, 2]
+            @test setting_ids(a5, Department, sim5) == Int32[1]
+            # in two departments, the primary office's comes first
+            jldsave(joinpath(dir, "settings2.jld2"); data = Dict(
+                :Office => DataFrame(id = Int32[1, 2], contained = Int32[2, 1]),
+                :Department => DataFrame(id = Int32[1, 2], contains = [Int32[2], Int32[1]])))
+            sim6 = Simulation(population = path, membershipsfile = mpath, settingsfile = joinpath(dir, "settings2.jld2"))
+            @test setting_ids(individuals(sim6)[1], Department, sim6) == Int32[2, 1]
+
+            dept_fu = SStrategy("find_departments_fu", sim5)
+            add_measure!(dept_fu, CloseSetting())
+            eq5 = GEMS.event_queue(sim5)
+            empty!(eq5)
+            process_measure(sim5, a5, FindAllSettings(Department, dept_fu))
+            @test followup_focals(drain_events!(eq5)) == [settings(sim5, Department)[1]]
+
+            # FindSetting and FindSettingMembers reach the department through the offices below it
+            process_measure(sim5, a5, FindSetting(Department, dept_fu))
+            @test followup_focals(drain_events!(eq5)) == [settings(sim5, Department)[1]]
+            i_fu5 = IStrategy("find_department_members_fu", sim5)
+            add_measure!(i_fu5, SelfIsolation(Int16(1)))   # sentinel so events are enqueued
+            process_measure(sim5, a5, FindSettingMembers(Department, i_fu5))
+            @test Set(followup_focals(drain_events!(eq5))) == Set(individuals(sim5))
+            # the department belongs to no workplace: a clear error, and nothing to find
+            @test_throws ArgumentError getsetting(a5, sim5, Workplace)
+            process_measure(sim5, a5, FindSetting(Workplace, dept_fu))
+            process_measure(sim5, a5, FindSettingMembers(Workplace, i_fu5))
+            @test isempty(eq5)
+
+            # measures on the department itself see a5, a member of both offices, once
+            dept = settings(sim5, Department)[1]
+            process_measure(sim5, dept, FindMembers(i_fu5))
+            @test sort(id.(followup_focals(drain_events!(eq5)))) == id.(individuals(sim5))
+            process_measure(sim5, dept, FindMembers(i_fu5, sample_size = 2, selectionfilter = i -> true))
+            @test length(followup_focals(drain_events!(eq5))) == 2
+            GEMS.apply_pool_test!(dept, TestType("PCR", id(first_pathogen(sim5)), sim5), sim5)
+            @test only(GEMS.dataframe(GEMS.pooltestlogger(sim5)).no_of_individuals) == 3
+        end
+    end
+
     @testset "Testing" begin
 
         test = TestType("Test", id(first_pathogen(sim)), sim)
@@ -242,7 +363,8 @@ end
             test_measure5 = GEMS.Test()
         end
 
-        i_test_neg = Individual(id=201, sex=0, age=31, household=1)
+        i_test_neg = Individual(id=201, sex=0, age=31)
+        fake_membership!(population(sim), i_test_neg, Household, 1)
         eq = GEMS.event_queue(sim)
         empty!(eq)
         @test process_measure(sim, i_test_neg, test_measure3) === nothing   # negative result → negative follow-up
@@ -250,7 +372,8 @@ end
         @test followup_focals(evs) == [i_test_neg]
         @test events_from_strategy(evs, i_strategy)
 
-        i_test_pos = Individual(id=202, sex=0, age=31, household=1)
+        i_test_pos = Individual(id=202, sex=0, age=31)
+        fake_membership!(population(sim), i_test_pos, Household, 1)
         infect!(i_test_pos, Int16(0), first_pathogen(sim), rng = Xoshiro())
         empty!(eq)
         @test process_measure(sim, i_test_pos, test_measure2) === nothing
@@ -306,7 +429,8 @@ end
             s_test_measure5 = GEMS.Test()
         end
 
-        i_sero = Individual(id=203, sex=0, age=31, household=1)
+        i_sero = Individual(id=203, sex=0, age=31)
+        fake_membership!(population(sim), i_sero, Household, 1)
         infect!(i_sero, Int16(0), first_pathogen(sim), rng = Xoshiro())
         GEMS.push_immunity!(immunity_registry(sim, i_sero), i_sero, id(first_pathogen(sim)), GEMS.IMMUNITY_SOURCE_NATURAL, Int16(0), GEMS.DEFAULT_VACCINE_ID)
         eq = GEMS.event_queue(sim)
@@ -344,6 +468,8 @@ end
         set_progression!(ind1, DiseaseProgression(exposure=Int16(0), infectiousness_onset=Int16(1), recovery=Int16(20)), pid3)
         GEMS.increment!(sim3)
         infect!(ind2, Int16(1), first_pathogen(sim3), sim = sim3, infecter_id = id(ind1), rng = rng(sim3))
+        # the trace reads the infection log, which only fills at the flush
+        GEMS.flush_pending_infections!(sim3)
         GEMS.increment!(sim3)
 
         add_measure!(i_strategy3, SelfIsolation(Int16(1)))   # sentinel so the traced contact gets an event
@@ -373,7 +499,20 @@ end
 
         # resample_contacts defaults
         @test resample_contacts(trace_infectious) == false
-        @test settingtypes(trace_infectious) == [Household, Office, SchoolClass]
+        @test first(settingtypes(trace_infectious)) === Household
+        @test !any(in((GlobalSetting, Municipality)), settingtypes(trace_infectious))
+
+        # by default, every type the simulation has, layers' and declared ones included, Household first
+        GEMS.declare_setting_type!("TraceClub")
+        mktempdir() do dir
+            path, mpath, spath = joinpath(dir, "pop.csv"), joinpath(dir, "extra.csv"), joinpath(dir, "settings.jld2")
+            CSV.write(path, DataFrame(id = Int32.(1:2), age = Int8[30, 31], sex = Int8[1, 1], household = Int32[1, 1], office = Int32[1, 1]))
+            CSV.write(mpath, DataFrame(id = Int32[1], setting_type = ["TraceClub"], setting_id = Int32[1]))
+            jldsave(spath; data = Dict(:Office => DataFrame(id = Int32[1], contained = Int32[1]),
+                :Department => DataFrame(id = Int32[1], contains = [Int32[1]])))
+            sim_t = Simulation(population = path, membershipsfile = mpath, settingsfile = spath)
+            @test settingtypes(TraceInfectiousContacts(IStrategy("club", sim_t))) == DataType[Household, Office, Department, GEMS.DeclaredSetting{:TraceClub}]
+        end
 
         # one household of five; the index is infectious from tick 1 and infected no one
         pop4 = Population(n=5, avg_household_size=5, avg_school_size=1, rng = Xoshiro())
@@ -398,7 +537,7 @@ end
         @test !isempty(traced)
         @test allunique(traced)
         @test index4 ∉ traced
-        @test all(c -> household_id(c) == household_id(index4), traced)
+        @test all(c -> household_id(c, sim4) == household_id(index4, sim4), traced)
 
         # re-draws stop at the previous tick, as this tick's transmission has not run yet
         drawn = Int16[]
@@ -447,7 +586,7 @@ end
         traced = followup_focals(drain_events!(eq6))
         @test early in traced && late in traced
         @test recovered ∉ traced
-        @test all(c -> household_id(c) == household_id(recovered), traced)
+        @test all(c -> household_id(c, sim6) == household_id(recovered, sim6), traced)
 
         # an infection that ended this tick also re-draws only up to the previous tick
         recovered_today = individuals(sim6)[5]
@@ -498,7 +637,7 @@ end
         @test isempty(drain_events!(eq4))
 
         # infectees replace re-drawn contacts; two school years of two classes of four, the index is individual 1
-        school_inds = [Individual(id=i, sex=1, age=10, schoolclass=div(i - 1, 4) + 1) for i in 1:16]
+        school_inds = [Individual(id=i, sex=1, age=10) for i in 1:16]
         scs = [SchoolClass(id=c, individuals=school_inds[4c-3:4c], contained=div(c - 1, 2) + 1, contact_sampling_method=ContactparameterSampling(1)) for c in 1:4]
         sys = [SchoolYear(id=y, contains=[2y - 1, 2y], contained=1, contact_sampling_method=ContactparameterSampling(1)) for y in 1:2]
         sc = SettingsContainer()
@@ -506,7 +645,9 @@ end
         foreach(x -> add!(sc, x), scs)
         foreach(x -> add!(sc, x), sys)
         school_sim = Simulation()
-        school_sim.population = Population(school_inds)
+        school_pop = Population(school_inds)
+        foreach(i -> fake_membership!(school_pop, school_inds[i], SchoolClass, div(i - 1, 4) + 1), 1:16)
+        school_sim.population = school_pop
         school_sim.settings = sc
         merge_infectees(last, ids, ticks, types) = GEMS._merge_infectees!(Dict{Int32, Int16}(last), Int32.(ids), Int16.(ticks),
             school_inds[1], school_sim, DataType[types...])
@@ -525,6 +666,11 @@ end
         @test merge_infectees(Dict(4 => 1), [2, 3], [1, 2], [SchoolClass]) == Dict(2 => 1, 3 => 2)
         # an infectee listed twice (two pathogens) replaces one contact and keeps the later tick
         @test merge_infectees(Dict(4 => 2), [2, 2], [1, 3], [SchoolClass]) == Dict(2 => 3)
+        # listing the class before the year replaces a contact of the class, not one elsewhere in the year
+        @test merge_infectees(Dict(3 => 2, 5 => 1), [2], [4], [SchoolClass, SchoolYear]) == Dict(2 => 4, 5 => 1)
+        # an index in two classes shares its second class with the infectee too
+        fake_membership!(school_pop, school_inds[1], SchoolClass, 2)
+        @test merge_infectees(Dict(6 => 2, 9 => 1), [5], [4], [SchoolClass]) == Dict(5 => 4, 9 => 1)
     end
 
     @testset "Trace Source Contacts" begin
@@ -541,7 +687,7 @@ end
         @test follow_up(trace_source) === i_strategy5
         @test lookback(trace_source) == 14
         @test resample_contacts(trace_source) == false
-        @test settingtypes(trace_source) == [Household, Office, SchoolClass]
+        @test first(settingtypes(trace_source)) === Household
         @test contact_filter(trace_source) isa GEMS.ContactFilterFn
         @test_throws ArgumentError TraceSourceContacts(i_strategy5, lookback = 0)
         @test_throws ArgumentError TraceSourceContacts(i_strategy5, success_rate = 2.0)
@@ -571,7 +717,7 @@ end
         @test source in traced
         @test allunique(traced)
         @test index5 ∉ traced
-        @test all(c -> household_id(c) == household_id(index5), traced)
+        @test all(c -> household_id(c, sim5) == household_id(index5, sim5), traced)
 
         # max_contacts caps the named contacts
         @test max_contacts(trace_source) == typemax(Int)
@@ -662,13 +808,13 @@ end
             "CancelSelfIsolation",
             "FindSetting",
             "FindSettingMembers",
-            "GEMS.Test",
+            "Test",
             "TraceInfectiousContacts",
-            "GEMS.Test"
+            "Test"
         ]
 
         # the configured follow-up strategy (i_strategy) carries the expected measures
-        strategy_names = map(x -> string(typeof(measure(x))), getfield(i_strategy, :measures))
+        strategy_names = map(x -> string(nameof(typeof(measure(x)))), getfield(i_strategy, :measures))
         @test length(strategy_names) == length(expected_strategies)
         @test all(name in strategy_names for name in expected_strategies)
 
@@ -677,7 +823,7 @@ end
         @test process_measure(sim, gs, find_members3) === nothing
         @test isempty(drain_events!(eq))
 
-        strategy_names = map(x -> string(typeof(measure(x))), getfield(i_strategy, :measures))
+        strategy_names = map(x -> string(nameof(typeof(measure(x)))), getfield(i_strategy, :measures))
         @test length(strategy_names) == length(expected_strategies)
         @test all(name in strategy_names for name in expected_strategies)
 
@@ -1010,7 +1156,7 @@ end
         GEMS.trigger(s_tick_trigger, sim)
         sim_settings = offices(sim)
         step!(sim)
-        @test all(h -> (length(h.individuals) <= 5 || !h.isopen), sim_settings)
+        @test all(h -> (length(individuals(h)) <= 5 || !h.isopen), sim_settings)
 
         #test other return cases of trigger function        
         sim = Simulation()
@@ -1058,25 +1204,13 @@ end
         GEMS.trigger(s_tick_trigger, sim)
         sim_settings = offices(sim)
         step!(sim)
-        @test all(h -> (length(h.individuals) <= 5 || h.isopen), sim_settings)
+        @test all(h -> (length(individuals(h)) <= 5 || h.isopen), sim_settings)
 
+        # a condition that cannot return a Bool is rejected when the strategy or measure is built
         sim = Simulation()
-        i = Individual(id=1, age=10, sex=1)
-        i_measure_function = (i, sim) -> i.mandate_compliance = 0.4
-        custom_i_measure = CustomIMeasure(i_measure_function)
-        custom_i_strategy = IStrategy("custom i strategy", sim, condition=(_) -> nothing)
-        add_measure!(custom_i_strategy, custom_i_measure)
-        symptom_trigger = SymptomTrigger(custom_i_strategy)
-        add_symptom_trigger!(sim, symptom_trigger)
-        @test_throws ErrorException GEMS.trigger(symptom_trigger, i, sim)
-
-        s_measure_function = (s, simobj) -> (size(s) > 5 ? close!(s) : nothing)
-        custom_s_measure = CustomSMeasure(s_measure_function)
-        custom_s_strategy = SStrategy("custom s strategy", sim, condition=(_) -> nothing)
-        add_measure!(custom_s_strategy, custom_s_measure)
-        s_tick_trigger = STickTrigger(Office, custom_s_strategy)
-        add_tick_trigger!(sim, s_tick_trigger)
-        @test_throws ErrorException GEMS.trigger(s_tick_trigger, sim)
+        @test_throws ArgumentError IStrategy("custom i strategy", sim, condition=(_) -> nothing)
+        @test_throws ArgumentError SStrategy("custom s strategy", sim, condition=(_) -> nothing)
+        @test_throws ArgumentError add_measure!(IStrategy("measure condition", sim), SelfIsolation(14), condition=(_) -> nothing)
 
         #test should_fire function
         @testset "Testing should_fire" begin
@@ -1122,9 +1256,8 @@ end
             future_trigger = ITickTrigger(strategy, switch_tick = Int16(10), condition = s -> true)
             @test should_fire(future_trigger, sim) == false
 
-            # a non-boolean-returning condition raises a clear error, same as strategy conditions
-            bad_trigger = ITickTrigger(strategy, condition = s -> nothing)
-            @test_throws ErrorException should_fire(bad_trigger, sim)
+            # a non-boolean-returning condition is rejected when the trigger is built, same as strategy conditions
+            @test_throws ArgumentError ITickTrigger(strategy, condition = s -> nothing)
 
             # STickTrigger supports the same trigger-level condition
             s_strategy = SStrategy("s_strategy", sim)
@@ -1135,7 +1268,8 @@ end
 
     @testset "Test Measure Events" begin
         sim = Simulation()
-        i = Individual(id=1, sex=0, age=31, household=1)
+        i = Individual(id=1, sex=0, age=31)
+        fake_membership!(population(sim), i, Household, 1)
         indis = [Individual(id=j, age=18, sex=1) for j in range(0, 3)]
         rs = RandomSampling()
         gs = GlobalSetting(individuals=indis, contact_sampling_method=rs)

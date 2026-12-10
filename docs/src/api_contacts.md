@@ -41,6 +41,8 @@ calculate_age_contact_distribution
 calculate_zero_contact_distribution
 ContactMatrix{T}(::Matrix{T}, ::Int64, ::Union{Int64, Nothing}) where T <: Number
 ContactMatrix{T}(::Matrix{T}, ::Int64) where T <: Number
+contact_rate
+contact_rate_bound
 contact_samples
 get_ageGroup_contact_distribution
 get_age_contact_distribution
@@ -48,6 +50,9 @@ get_age_contact_distribution_matrix
 get_contacts
 mean_contacts_per_age_group
 membership_changed!
+GEMS.oversampling
 sample_contacts!
+sample_k_contacts!
 setting_age_contacts
+GEMS.with_replacement
 ```

@@ -267,6 +267,13 @@ import GEMS: BatchProcessor, n_runs, rundata
             @test isnothing(median_run(bp))
         end
 
+        @testset "PopulationObject" begin
+            # rejected before the first run, which would build its settings into the population
+            pop = Population(n = 100, avg_household_size = 3, avg_office_size = 5, avg_school_size = 20)
+            @test_throws ArgumentError process!(Batch(n_runs = 2, population = pop))
+            @test !GEMS.activity_plans(pop).indexed
+        end
+
         @testset "DisabledRepresentative" begin
             @test isnothing(median_run(bP_no_median))
         end

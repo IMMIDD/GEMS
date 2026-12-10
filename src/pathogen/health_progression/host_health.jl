@@ -286,7 +286,7 @@ function compute_health!(individual::Individual, infections::InfectionRegistry,
     end
 
     # drawn after the policy so it never shifts the policy's draws; cut at death so no end outlives the host
-    p_sym, p_sev = _with_profile(_homebound_probabilities, _health_profile(index, new_infection))::NTuple{2, Float64}
+    p_sym, p_sev = _with_profile(_homebound_probabilities, _health_profile(index, new_infection), NTuple{2, Float64})
     start, stop = _homebound_window(p_sym, p_sev, new_infection, rng)
     outcome.death >= 0 && (stop = min(stop, outcome.death))
     if start >= 0 && start < stop && stop > tick
